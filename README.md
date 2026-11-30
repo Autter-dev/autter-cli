@@ -1,7 +1,11 @@
-<h1>
-  <img src="assets/docs/autter.png" alt="" width="44" height="44" align="top">
-  autter CLI
-</h1>
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/docs/brand/autter-logo-dark.png">
+  <img src="assets/docs/brand/autter-logo-light.png" alt="autter" width="380">
+</picture>
+
+<h1>autter CLI</h1>
 
 **git blame for AI.** Know which agent, model and prompt wrote every line.
 
@@ -9,6 +13,8 @@
 [![Release](https://img.shields.io/github/v/release/Autter-dev/autter-cli?style=flat-square)](https://github.com/Autter-dev/autter-cli/releases)
 [![npm](https://img.shields.io/npm/v/@autter/cli?style=flat-square)](https://www.npmjs.com/package/@autter/cli)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square)](LICENSE)
+
+</div>
 
 ```bash
 curl -fsSL https://api.autter.dev/install.sh | bash
@@ -364,6 +370,10 @@ When a review's generated tests catch a bug, the failing test is not committed t
 - **Repo wikis** — auto-generated, always-current documentation for every repository.
 - **Prompt store** — keep the prompt and full session behind every generated hunk for harness engineering and review.
 
+<p align="center">
+  <img src="assets/docs/dashboard.png" width="860" alt="Autter dashboard: AI vs. human contribution share, AI spend by tool, daily, weekly and monthly active agents, and how long AI-written code survives compared with human code">
+</p>
+
 **Autter for Enterprise** runs entirely in your own cloud. Deploy into a customer-owned AWS account from versioned container images and Terraform modules — your VPC, data stores, object storage, KMS keys, and IAM roles — with audit logs and scoped access tokens. Nothing leaves your boundary.
 
 ## FAQs
@@ -373,6 +383,10 @@ When a review's generated tests catch a bug, the failing test is not committed t
 1. Coding agents call `autter checkpoint` whenever they write code or change files via bash scripts.
 1. On commit, Autter records line-level attribution in Git Notes, tying every AI line to the agent, model, and session behind it. Run `git log --show-notes="ai"` to view it.
 1. When you `squash`, `merge`, `reset`, `rebase`, `stash`, or `cherry-pick`, Autter moves and merges those attributions so tracking stays accurate.
+
+<p align="center">
+  <img src="assets/docs/checkpoint.png" width="860" alt="Edits between checkpoints: human diffs, then a Claude Code diff marked by an AI checkpoint, then more human diffs. On commit, they become one authorship log for the new commit.">
+</p>
 
 *Autter never uses AI or heuristics to "guess" which code is AI — the agents report exactly which lines they wrote, giving the most accurate, explicit attribution possible.*
 
@@ -483,3 +497,17 @@ The key idea we carried forward and built on is **Git Notes**. Git Notes let you
 ## License
 
 [Apache 2.0](LICENSE)
+
+## You made it to the bottom
+
+<p align="center">
+  <img src="assets/docs/brand/autter-harbour.jpg" width="720" alt="Captain Patch, the Autter otter, waving from the harbor">
+</p>
+
+This README got long, so if you scrolled all the way down here, thank you. It genuinely means a lot to us.
+
+We built autter because the reasoning behind AI-written code kept getting lost in chat windows, and we wanted it to live in the repository, next to the code it explains. If that idea clicks for you, come see what we're building around it at [autter.dev](https://autter.dev).
+
+And if something broke, confused you, or you just want to say hi, find us in [Discussions](https://github.com/Autter-dev/autter-cli/discussions).
+
+Captain Patch and the Autter team
