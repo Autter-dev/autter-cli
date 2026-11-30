@@ -20,12 +20,20 @@
 curl -fsSL https://api.autter.dev/install.sh | bash
 ```
 
+Windows, npm and other options are under [Install](#install). No account needed: the CLI works fully offline, and connects to [Autter](https://autter.dev) when you want team features.
+
 <p align="center">
   <img src="assets/docs/autter-blame.gif" width="860"
        alt="autter blame marks each line as human or AI and lists the agent, model and prompt behind the AI lines; autter blame --why then shows the prompt that wrote one line">
 </p>
 
-Windows, npm and other options are under [Install](#install). No account needed: the CLI works fully offline, and connects to [Autter](https://autter.dev) when you want team features.
+<img src="assets/docs/brand/autter-harbour.jpg" width="240" align="right" alt="Captain Patch, the Autter otter, waving from the harbor">
+
+Thanks for stopping by. We built autter because the reasoning behind AI-written code kept getting lost in chat windows, and we wanted it to live in the repository, next to the code it explains. If that idea clicks for you, come see what we're building around it at [autter.dev](https://autter.dev). And if something breaks, confuses you, or you just want to say hi, find us in [Discussions](https://github.com/Autter-dev/autter-cli/discussions).
+
+Captain Patch and the Autter team
+
+<br clear="all" />
 
 The **autter CLI** is an open source git extension that records which lines of your code were written by AI. Each AI line is tied to the **agent, model and prompt** that produced it, in Git Notes that travel with the repository, so the reasoning behind the code stays with the code instead of in a chat window. You keep prompting and committing the way you already do.
 
@@ -497,17 +505,3 @@ The key idea we carried forward and built on is **Git Notes**. Git Notes let you
 ## License
 
 [Apache 2.0](LICENSE)
-
-## You made it to the bottom
-
-<p align="center">
-  <img src="assets/docs/brand/autter-harbour.jpg" width="720" alt="Captain Patch, the Autter otter, waving from the harbor">
-</p>
-
-This README got long, so if you scrolled all the way down here, thank you. It genuinely means a lot to us.
-
-We built autter because the reasoning behind AI-written code kept getting lost in chat windows, and we wanted it to live in the repository, next to the code it explains. If that idea clicks for you, come see what we're building around it at [autter.dev](https://autter.dev).
-
-And if something broke, confused you, or you just want to say hi, find us in [Discussions](https://github.com/Autter-dev/autter-cli/discussions).
-
-Captain Patch and the Autter team
