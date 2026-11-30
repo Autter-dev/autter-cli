@@ -1,13 +1,33 @@
-# autter <a href="https://github.com/orgs/Autter-dev/discussions"><img alt="Discussions" src="https://img.shields.io/github/discussions/autter-dev/autter?style=flat-square" /></a>
+<h1>
+  <img src="assets/docs/autter.png" alt="" width="44" height="44" align="top">
+  autter
+</h1>
 
-<img src="https://github.com/autter-dev/autter-cli/raw/main/assets/docs/autter.png" align="right"
-     alt="Autter Logo" width="200" height="200">
+**git blame for AI.** Know which agent, model and prompt wrote every line.
 
-**Autter is an open source git extension that records which lines of your code were written by AI.** Once installed, every AI-authored line is tied to the **agent, model, and prompt** that produced it — keeping the reasoning, requirements, and design decisions attached to your code instead of lost in a chat window.
+[![Release](https://img.shields.io/github/v/release/Autter-dev/autter-cli?style=flat-square)](https://github.com/Autter-dev/autter-cli/releases)
+[![npm](https://img.shields.io/npm/v/@autter/cli?style=flat-square)](https://www.npmjs.com/package/@autter/cli)
+[![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square)](LICENSE)
 
-There is nothing new to learn. **Write prompts and commit the way you already do.**
+```bash
+curl -fsSL https://api.autter.dev/install.sh | bash
+```
 
-`git commit`
+<p align="center">
+  <img src="assets/docs/autter-blame.gif" width="860"
+       alt="autter blame marks each line as human or AI and lists the agent, model and prompt behind the AI lines; autter blame --why then shows the prompt that wrote one line">
+</p>
+
+Windows, npm and other options are under [Install](#install). No account needed: attribution, blame and stats run locally.
+
+Autter is an open source git extension that records which lines of your code were written by AI. Each AI line is tied to the **agent, model and prompt** that produced it, in Git Notes that travel with the repository, so the reasoning behind the code stays with the code instead of in a chat window. You keep prompting and committing the way you already do.
+
+- `autter blame <file>` is `git blame` with AI attribution on every line.
+- `autter blame --why <file>:<line>` shows the agent, model, commit and prompt behind one line.
+- `autter show-prompt <ref>` prints the full prompt record.
+- `autter stats` reports the AI share of a commit or range.
+
+On commit, Autter prints the split for that commit:
 
 ```
 [hooks-doctor 0afe44b2] wsl compat check
@@ -15,20 +35,6 @@ There is nothing new to learn. **Write prompts and commit the way you already do
 
 you  ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ai
      6%                                  94%
-```
-
-`autter blame /src/log_fmt/authorship_log.rs`
-
-```bash
-cb832b7 (Sagnik Ghosh      2025-12-13  133) pub fn execute_diff(
-cb832b7 (Sagnik Ghosh      2025-12-13  134)     repo: &Repository,
-cb832b7 (Sagnik Ghosh      2025-12-13  135)     spec: DiffSpec,
-fe2c4c8 (Sagnik Ghosh      2025-12-02  136)     format: DiffFormat,
-fe2c4c8 (Sagnik Ghosh      2025-12-02  137) ) -> Result<…> {
-fe2c4c8 (claude              2025-12-02  138)     // Resolve commits
-fe2c4c8 (claude              2025-12-02  139)     let (from, to) = match spec {
-fe2c4c8 (claude              2025-12-02  140)         DiffSpec::TwoCommit(s, e) => {
-fe2c4c8 (claude              2025-12-02  141)             let from = resolve(repo, &s)?;
 ```
 
 ## Install
@@ -66,11 +72,151 @@ The installer is the only setup step. There are **no per-repo hooks to wire up a
 
 Installation lets you choose **local-only** mode or **connect to the Autter platform**, and the choice is reversible at any time with `autter onboard`. Local-only attribution, blame, and stats run entirely on your machine — no code, prompts, or usage data ever leave it.
 
-On connected machines, repository prompt-sharing rules also apply to streamed session content. For example, `autter config --add exclude_prompts_in_repositories "https://github.com/acme/private-*"` keeps matching repositories' session content out of the upload queue. When repository restrictions are configured, streams without enough repository context to apply those rules are not uploaded.
-
-After upgrading, session and trace events queued by older versions are held once for consent, since those rows do not record whether repository sharing was permitted when captured. Inspect them with `autter sync status`; use `autter sync import --yes` only if you intend to upload that history, or `autter sync purge --force` to discard the upload backlog.
-
 For verification steps, privacy controls, everyday commands, and troubleshooting, read the **[full installation and setup guide](INSTALL.md)**.
+
+## Works with
+
+Agents that support the [Autter standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md):
+
+![Claude Code](https://img.shields.io/badge/Claude_Code-555?style=for-the-badge)
+![Codex](https://img.shields.io/badge/Codex-555?style=for-the-badge)
+![Cursor](https://img.shields.io/badge/Cursor-555?style=for-the-badge)
+![GitHub Copilot](https://img.shields.io/badge/GitHub_Copilot-555?style=for-the-badge)
+![OpenCode](https://img.shields.io/badge/OpenCode-555?style=for-the-badge)
+![Pi](https://img.shields.io/badge/Pi-555?style=for-the-badge)
+![Windsurf](https://img.shields.io/badge/Windsurf-555?style=for-the-badge)
+![Droid](https://img.shields.io/badge/Droid-555?style=for-the-badge)
+![Amp](https://img.shields.io/badge/Amp-555?style=for-the-badge)
+![Gemini](https://img.shields.io/badge/Gemini-555?style=for-the-badge)
+![Continue](https://img.shields.io/badge/Continue-555?style=for-the-badge)
+![Junie](https://img.shields.io/badge/Junie-555?style=for-the-badge)
+![Rovo Dev](https://img.shields.io/badge/Rovo_Dev-555?style=for-the-badge)
+![Firebender](https://img.shields.io/badge/Firebender-555?style=for-the-badge)
+[![+ Add an Agent](https://img.shields.io/badge/+_Add_an_Agent-1f6feb?style=for-the-badge)](https://autter.dev/docs/guides/add-your-agent)
+
+## AI Blame
+
+`autter blame` is a drop-in replacement for `git blame` that adds AI attribution to every line. It accepts [all standard `git blame` flags](https://git-scm.com/docs/git-blame).
+
+```bash
+autter blame --date short ratelimit.py
+```
+
+```
+human 9de4cdcd (Maya Chen <maya@example.com> 2026-11-03  7)         self.tokens = burst
+human 9de4cdcd (Maya Chen <maya@example.com> 2026-11-03  8)         self.last = time.monotonic()
+AI    56f25769 (claude                       2026-11-10  9)
+AI    56f25769 (claude                       2026-11-10 10)     def allow(self, cost=1):
+AI    56f25769 (claude                       2026-11-10 11)         now = time.monotonic()
+AI    56f25769 (claude                       2026-11-10 12)         elapsed = now - self.last
+...
+AI    94964f12 (cursor                       2026-11-18 21)     def wait_time(self, cost=1):
+AI    94964f12 (cursor                       2026-11-18 22)         need = cost - self.tokens
+
+Prompts behind the AI lines:
+  s_0e786784  claude  claude-sonnet-4-5  lines 9-19
+  s_ce3f86d1  cursor  gpt-5-codex        lines 20-23
+Details: autter show-prompt s_0e786784  |  autter blame --why ratelimit.py:9
+```
+
+The first column marks each line: `AI` for lines an agent wrote, `human` for lines typed in an editor with the Autter extension, and `untracked` for changes made outside both.
+
+### From a line to the prompt that wrote it
+
+1. **`autter blame <file>`** shows who wrote each line. On a terminal it ends with a legend of the prompts behind the AI lines: a short reference (`s_3f9a2c1d`), the agent, the model and the lines. `--show-prompt` puts the reference on every AI line, and prints the legend even when piped.
+2. **`autter blame --why <file>:<line>`** explains one line: agent, model, the prompt reference, the agent's own session ID, the commit, and the prompt transcript, or why there is none.
+3. **`autter show-prompt <ref>`** prints the full prompt record as JSON: agent, model, session, line counts, the commit whose note holds it, and the transcript. It takes the short reference, a full session ID (`s_` + 14 hex), an older 16-hex prompt hash, any unique prefix of 4+ hex characters, or the agent's own session ID. `autter show-prompt --help` lists where each ID appears.
+4. **`git show <commit>`** is the change itself.
+
+`autter lineage <file>:<line>` is the same as `autter blame --why <file>:<line>`. From a production error instead of a line, `autter lineage <issue-id>` walks a Runtime issue back to its release, commit, PR and owner, and says which failing frames an AI agent wrote (see [System investigations](docs/system-investigations.md)).
+
+Transcripts are read from this machine first, then from the Autter platform when you are connected and signed in. When one can't be shown, `--why` and `show-prompt` (in `transcript.reason`) say why: none was recorded, it stayed on the machine that made the commit (local mode), or you need to sign in. Notes made on other machines arrive with `autter fetch-notes`. The web app has no page per prompt or session yet, so there is no link to one.
+
+<img align="right" width="350" alt="Autter VS Code extension showing color-coded AI blame in the gutter" src="https://github.com/user-attachments/assets/94e332e7-5d96-4e5c-8757-63ac0e2f88e0" />
+
+Community plugins surface this attribution directly in popular IDEs, color-coded by agent session. Hover a line to read the underlying prompt or its summary.
+
+**Supported Editors**
+
+- [VS Code](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
+- [Cursor](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
+- [Windsurf](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
+- [Antigravity](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
+- [Emacs magit](https://github.com/jwiegley/magit-ai) (community, via magit-ai)
+- *Added support for another editor? [Open a PR](https://github.com/autter-dev/autter-cli/pulls)*
+
+<br clear="all" />
+
+## Attribution Stats
+
+Line-level attribution lets you follow AI code across the whole SDLC. Measure how much AI code is accepted, committed, survives review, and reaches production — so you can tell which tools and practices actually work.
+
+```bash
+autter stats --json
+autter stats <start_sha>..<end_sha> --json
+```
+
+It computes % AI code, AI lines generated vs committed, acceptance rates, and human overrides, broken down by tool and model. More in the [stats command reference](https://autter.dev/docs/cli/commit-stats).
+
+### Scripting and CI
+
+Every reporting command (`stats`, `status`, `log`, `show`, `blame`, `diff`, `whoami`, `doctor`, `sync status`) takes `--json` and prints exactly one JSON document on stdout, with a `schema_version` and, on failure, an `error` object. Fields are only ever added. With `--strict` (or `AUTTER_STRICT=1`), `stats` and `status` fail when autter has no record of the lines that were added (capture missed them; a recorded commit typed by hand passes) and `doctor` fails when capture is broken:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Runtime error |
+| 2 | Usage error (bad flags, outside a repository) |
+| 3 | Nothing captured: autter has no record of the added lines (`stats`, `status`; only with `--strict`) |
+| 4 | Capture is broken (`doctor`; only with `--strict`) |
+| 5 | A note failed the integrity check (`verify`), or was carried by a rewrite from one that did |
+
+```bash
+autter stats "$BASE..$HEAD" --json --strict | jq '.percent.ai'
+```
+
+In CI (`CI=true`) or when output is not a terminal, autter prints no color, prompts or spinners. `autter verify origin/main..HEAD --strict` checks that each commit's authorship note was written for that commit and has not been changed since (an integrity check); stats and blame count the lines of a note that fails as unknown. See [Scripting and CI](docs/scripting.md) for the JSON Schema, error codes and a GitHub Actions workflow that fails a pull request when nothing was captured or the AI share is too high.
+
+<details>
+<summary>Example JSON output</summary>
+
+```json
+{
+  "schema_version": 1,
+  "commit": "3f2a9c1e…",
+  "human_additions": 28,
+  "unknown_additions": 0,
+  "ai_additions": 76,
+  "ai_accepted": 47,
+  "git_diff_deleted_lines": 34,
+  "git_diff_added_lines": 104,
+  "tool_model_breakdown": {
+    "claude_code/claude-sonnet-4-5-20250929": {
+      "ai_additions": 76,
+      "ai_accepted": 47
+    }
+  },
+  "lines": { "added": 104, "deleted": 34, "ai": 76, "human": 28, "untracked": 0, "unknown": 0 },
+  "percent": { "ai": 73.1, "human": 26.9, "untracked": 0.0, "unknown": 0.0 },
+  "capture": { "status": "captured", "note_present": true }
+}
+```
+
+</details>
+
+### Year in review
+
+For a year at a glance, `autter wrapped` draws a screenshot-ready card of your AI-assisted coding in the repository: AI share by month, top agent and model, most-prompted file, longest prompt, streak and busiest weekday. `--json` prints the same numbers, and `--share` publishes the card as a page with a share image. Prompt text never leaves the machine unless you pass `--include-prompt-text`.
+
+## Why Autter
+
+- 🪄 **Zero workflow change** — prompt and commit exactly as you do today; attribution metadata is attached to every commit for you.
+- ⚡ **No overhead** — Autter avoids Git hooks (slow and painful to set up per repo) and never wraps the git binary, so your git commands run at full speed.
+- 💻 **Local-first** — works offline and needs no login.
+- 🔒 **Safe prompt storage** — each AI line traces back to the prompt that produced it. Sessions are scanned, redacted, and stored outside git, keeping repos lean, enabling access control, and stopping PII or secrets from leaking.
+- 🌐 **Git-native and open** — Autter authored the [open standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md) for tracking AI-generated code in Git Notes.
+
+Want a closer look? [**Meet the maintainers**](https://cal.com/sagnik-autter/15min).
 
 ## Connect to the Autter platform (optional)
 
@@ -109,6 +255,10 @@ autter logout                 # clear stored credentials
 autter onboard --local --force
 ```
 
+On connected machines, repository prompt-sharing rules also apply to streamed session content. For example, `autter config --add exclude_prompts_in_repositories "https://github.com/acme/private-*"` keeps matching repositories' session content out of the upload queue. When repository restrictions are configured, streams without enough repository context to apply those rules are not uploaded.
+
+After upgrading, session and trace events queued by older versions are held once for consent, since those rows do not record whether repository sharing was permitted when captured. Inspect them with `autter sync status`; use `autter sync import --yes` only if you intend to upload that history, or `autter sync purge --force` to discard the upload backlog.
+
 ### Configuration
 
 `autter` reads `~/.autter/config.json`. The defaults target the hosted platform; override them per machine for self-hosting or CI:
@@ -143,155 +293,31 @@ autter telemetry on          # re-enable telemetry
 
 You can also disable it by setting `"telemetry_oss": "off"` in `~/.autter/config.json`, or re-run the prompt with `autter onboard --force` (non-interactive installs accept `--telemetry` / `--no-telemetry`).
 
-**The [Autter standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md) is supported by:**
+## More commands
 
-![Claude Code](https://img.shields.io/badge/Claude_Code-555?style=for-the-badge)
-![Codex](https://img.shields.io/badge/Codex-555?style=for-the-badge)
-![Cursor](https://img.shields.io/badge/Cursor-555?style=for-the-badge)
-![GitHub Copilot](https://img.shields.io/badge/GitHub_Copilot-555?style=for-the-badge)
-![OpenCode](https://img.shields.io/badge/OpenCode-555?style=for-the-badge)
-![Pi](https://img.shields.io/badge/Pi-555?style=for-the-badge)
-![Windsurf](https://img.shields.io/badge/Windsurf-555?style=for-the-badge)
-![Droid](https://img.shields.io/badge/Droid-555?style=for-the-badge)
-![Amp](https://img.shields.io/badge/Amp-555?style=for-the-badge)
-![Gemini](https://img.shields.io/badge/Gemini-555?style=for-the-badge)
-![Continue](https://img.shields.io/badge/Continue-555?style=for-the-badge)
-![Junie](https://img.shields.io/badge/Junie-555?style=for-the-badge)
-![Rovo Dev](https://img.shields.io/badge/Rovo_Dev-555?style=for-the-badge)
-![Firebender](https://img.shields.io/badge/Firebender-555?style=for-the-badge)
-[![+ Add an Agent](https://img.shields.io/badge/+_Add_an_Agent-1f6feb?style=for-the-badge)](https://autter.dev/docs/guides/add-your-agent)
+These commands use your Autter organization's data, so most need a connected machine.
 
-## Why Autter
+### System investigations
 
-- 🪄 **Zero workflow change** — prompt and commit exactly as you do today; attribution metadata is attached to every commit for you.
-- ⚡ **No overhead** — Autter avoids Git hooks (slow and painful to set up per repo) and never wraps the git binary, so your git commands run at full speed.
-- 💻 **Local-first** — works offline and needs no login.
-- 🔒 **Safe prompt storage** — each AI line traces back to the prompt that produced it. Sessions are scanned, redacted, and stored outside git, keeping repos lean, enabling access control, and stopping PII or secrets from leaking.
-- 🌐 **Git-native and open** — Autter authored the [open standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md) for tracking AI-generated code in Git Notes.
+Use `autter ask` for evidence-backed system questions ("why did this happen and what is the impact"), `autter lineage <issue-id>` to go from a Runtime issue to the release, commit, PR, owner and AI authorship behind it, `autter logs` for structured Runtime log queries, and `autter threads` to search and resume the same private debugging history as Dashboard Ask. See [usage and examples](docs/system-investigations.md).
 
-Want a closer look?
+### Repository memory
 
-<a href="https://cal.com/sagnik-autter/15min" target="_blank"><img src="assets/docs/buttons/meet-the-maintainers.svg" alt="Meet the maintainers" height="40" /></a>
+Use `autter memory search "<question>"` to rank what Autter knows about the repository you're in (its shared memory pages, learnings, production lessons, team rules, past findings, wiki and code) by meaning, `autter memory for [<file>...]` to read the memory's area pages for the files you're editing (with what worked and what didn't there), and `autter memory show`, `areas` and `ledger` to browse it. Add `--json` for coding agents. Nothing is sent in local mode or for repositories excluded from sharing.
 
-### Documentation
+For coding agents, `autter context "<task>"` is the one call to start with: the memory facts (with `rmf_…` ids to cite), wiki pages and code structure that matter for the task, ranked and cut to a token budget, as Markdown. It is the CLI form of the `get_context` MCP tool, and the `repo-memory` skill tells agents to use it when the Autter MCP server isn't connected. `autter memory skills install` writes the repository's memory skill into the checkout (`.agents/skills/autter-repo-memory/SKILL.md` and a Cursor rule) so teammates' agents get it from git.
 
-- [CI Actions](https://autter.dev/docs/cli/command-reference#ci) — preserve attribution through Rebase and Merge and Squash and Merge.
-- [How Autter Works](https://autter.dev/docs/cli/how-autter-works)
-- [Stats command](https://autter.dev/docs/cli/commit-stats) — aggregate % AI stats across commits.
-- [Scripting and CI](docs/scripting.md) — `--json` output, exit codes, `--strict`, and a GitHub Actions example.
-- [AI Blame](https://autter.dev/docs/cli/ai-blame)
-- [Config](https://autter.dev/docs/cli/configuration)
-- [Add support for an agent in Autter](https://autter.dev/docs/guides/add-your-agent)
-- Install Autter in background agents (Claude Code on the web, Codex Cloud, Cursor background agents, Devin): run the [install script](https://autter.dev/docs/cli/install) in the agent environment's setup step. There are no agent-specific guides yet.
+### Generated tests
 
-## Attribution Stats
+When a review's generated tests catch a bug, the failing test is not committed to the PR. On the PR's branch, `autter tests run` writes the failing tests Autter kept into your checkout and runs them with their framework's command (it asks first: the tests are model-written and run with your environment). `autter tests list` shows what Autter wrote and why each failed, and `autter tests clean` removes the files again. A test that used Autter's temporary database runs only with `--database-url` pointing at a scratch database.
 
-Line-level attribution lets you follow AI code across the whole SDLC. Measure how much AI code is accepted, committed, survives review, and reaches production — so you can tell which tools and practices actually work.
+### Connect your agents to Autter's MCP server
 
-```bash
-autter stats --json
-autter stats <start_sha>..<end_sha> --json
-```
-
-It computes % AI code, AI lines generated vs committed, acceptance rates, and human overrides, broken down by tool and model. More in the [stats command reference](https://autter.dev/docs/cli/commit-stats).
-
-### Scripting and CI
-
-Every reporting command (`stats`, `status`, `log`, `show`, `blame`, `diff`, `whoami`, `doctor`, `sync status`) takes `--json` and prints exactly one JSON document on stdout, with a `schema_version` and, on failure, an `error` object. Fields are only ever added. With `--strict` (or `AUTTER_STRICT=1`), `stats` and `status` fail when autter has no record of the lines that were added (capture missed them; a recorded commit typed by hand passes) and `doctor` fails when capture is broken:
-
-| Exit code | Meaning |
-|---|---|
-| 0 | Success |
-| 1 | Runtime error |
-| 2 | Usage error (bad flags, outside a repository) |
-| 3 | Nothing captured: autter has no record of the added lines (`stats`, `status`; only with `--strict`) |
-| 4 | Capture is broken (`doctor`; only with `--strict`) |
-| 5 | A note failed the integrity check (`verify`), or was carried by a rewrite from one that did |
-
-```bash
-autter stats "$BASE..$HEAD" --json --strict | jq '.percent.ai'
-```
-
-In CI (`CI=true`) or when output is not a terminal, autter prints no color, prompts or spinners. `autter verify origin/main..HEAD --strict` checks that each commit's authorship note was written for that commit and has not been changed since (an integrity check); stats and blame count the lines of a note that fails as unknown. See [Scripting and CI](docs/scripting.md) for the JSON Schema, error codes and a GitHub Actions workflow that fails a pull request when nothing was captured or the AI share is too high.
-
-For a year at a glance, `autter wrapped` draws a screenshot-ready card of your AI-assisted coding in the repository: AI share by month, top agent and model, most-prompted file, longest prompt, streak and busiest weekday. `--json` prints the same numbers, and `--share` publishes the card as a page with a share image. Prompt text never leaves the machine unless you pass `--include-prompt-text`.
-
-<details>
-<summary>Example JSON output</summary>
-
-```json
-{
-  "schema_version": 1,
-  "commit": "3f2a9c1e…",
-  "human_additions": 28,
-  "unknown_additions": 0,
-  "ai_additions": 76,
-  "ai_accepted": 47,
-  "git_diff_deleted_lines": 34,
-  "git_diff_added_lines": 104,
-  "tool_model_breakdown": {
-    "claude_code/claude-sonnet-4-5-20250929": {
-      "ai_additions": 76,
-      "ai_accepted": 47
-    }
-  },
-  "lines": { "added": 104, "deleted": 34, "ai": 76, "human": 28, "untracked": 0, "unknown": 0 },
-  "percent": { "ai": 73.1, "human": 26.9, "untracked": 0.0, "unknown": 0.0 },
-  "capture": { "status": "captured", "note_present": true }
-}
-```
-
-</details>
-
-## AI Blame
-
-`autter blame` is a drop-in replacement for `git blame` that adds AI attribution to every line. It accepts [all standard `git blame` flags](https://git-scm.com/docs/git-blame).
-
-```bash
-autter blame /src/log_fmt/authorship_log.rs
-```
-
-```bash
-cb832b7 (Sagnik Ghosh 2025-12-13 08:16:29 -0500  136)     format: DiffFormat,
-cb832b7 (Sagnik Ghosh 2025-12-13 08:16:29 -0500  137) ) -> Result<String, AutterError> {
-fe2c4c8 (claude         2025-12-02 19:25:13 -0500  138)     // Resolve commits to get from/to SHAs
-fe2c4c8 (claude         2025-12-02 19:25:13 -0500  139)     let (from_commit, to_commit) = match spec {
-fe2c4c8 (claude         2025-12-02 19:25:13 -0500  140)         DiffSpec::TwoCommit(start, end) => {
-
-Prompts behind the AI lines:
-  s_3f9a2c1d  claude  claude-opus-4-5  lines 138-140
-Details: autter show-prompt s_3f9a2c1d  |  autter blame --why src/log_fmt/authorship_log.rs:138
-```
-
-### From a line to the prompt that wrote it
-
-1. **`autter blame <file>`** shows who wrote each line. On a terminal it ends with a legend of the prompts behind the AI lines: a short reference (`s_3f9a2c1d`), the agent, the model and the lines. `--show-prompt` puts the reference on every AI line, and prints the legend even when piped.
-2. **`autter blame --why <file>:<line>`** explains one line: agent, model, the prompt reference, the agent's own session ID, the commit, and the prompt transcript, or why there is none.
-3. **`autter show-prompt <ref>`** prints the full prompt record as JSON: agent, model, session, line counts, the commit whose note holds it, and the transcript. It takes the short reference, a full session ID (`s_` + 14 hex), an older 16-hex prompt hash, any unique prefix of 4+ hex characters, or the agent's own session ID. `autter show-prompt --help` lists where each ID appears.
-4. **`git show <commit>`** is the change itself.
-
-`autter lineage <file>:<line>` is the same as `autter blame --why <file>:<line>`. From a production error instead of a line, `autter lineage <issue-id>` walks a Runtime issue back to its release, commit, PR and owner, and says which failing frames an AI agent wrote (see [System investigations](docs/system-investigations.md)).
-
-Transcripts are read from this machine first, then from the Autter platform when you are connected and signed in. When one can't be shown, `--why` and `show-prompt` (in `transcript.reason`) say why: none was recorded, it stayed on the machine that made the commit (local mode), or you need to sign in. Notes made on other machines arrive with `autter fetch-notes`. The web app has no page per prompt or session yet, so there is no link to one.
-
-<img align="right" width="350" alt="Autter VS Code extension showing color-coded AI blame in the gutter" src="https://github.com/user-attachments/assets/94e332e7-5d96-4e5c-8757-63ac0e2f88e0" />
-
-Community plugins surface this attribution directly in popular IDEs, color-coded by agent session. Hover a line to read the underlying prompt or its summary.
-
-**Supported Editors**
-
-- [VS Code](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
-- [Cursor](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
-- [Windsurf](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
-- [Antigravity](https://marketplace.visualstudio.com/items?itemName=autter.autter-vscode)
-- [Emacs magit](https://github.com/jwiegley/maautter)
-- *Added support for another editor? [Open a PR](https://github.com/autter-dev/autter-cli/pulls)*
-
-<br clear="all" />
+`autter mcp connect` adds Autter's MCP server to every installed agent's user-level config (Claude Code, Codex, Cursor, VS Code, Gemini CLI, OpenCode). Only the URL is written; each agent signs you in with your Autter account the first time it uses it. `--dry-run` shows the changes, `--agent <name>` picks agents, and `autter mcp disconnect` removes the entry again.
 
 ## For teams and enterprises
 
-<a href="https://cal.com/sagnik-autter/15min" target="_blank"><img src="assets/docs/buttons/get-early-access.svg" alt="Get early access" height="40" /></a>
+[**Get early access**](https://cal.com/sagnik-autter/15min)
 
 **Autter for Teams** rolls Autter out across your whole organization. Connect GitHub, GitLab, Bitbucket, or Azure DevOps to get aggregate insight across every repository, plus the full trace of each agent session — from the first prompt to production.
 
@@ -376,18 +402,18 @@ Git rewrite operations:
 
 | Operation                                                       | Status | Notes                                                                        |
 | --------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------- |
-| `git rebase`                                                    | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6578-L6664) |
-| `git cherry-pick`                                               | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6675-L6718) |
-| `git stash` / `git stash pop`                                  | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6758-L6824) |
-| `git merge --squash`                                            | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6729-L6757) |
-| `git reset --soft`                                              | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6504-L6577) |
-| `git reset --mixed`                                            | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6504-L6577) |
-| `git reset --hard`                                              | ✅      | Attribution preserved for commits that remain in history. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6504-L6577) |
-| `git merge` (merge commit)                                      | ✅      | Attribution preserved. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6475-L6485) |
-| `git commit --amend`                                            | ✅      | Attribution preserved, including unstaged and partially staged changes. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6486-L6503) |
-| `git checkout` / `git switch` (branches)                       | ✅      | Attribution follows the working tree across branch changes. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L966-L978) |
-| `git pull` (fast-forward / `--rebase`)                          | ✅      | Attribution preserved, including autostashed changes. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/daemon.rs#L6825-L6874) |
-| `git push` / `git pull` / `git fetch` / `git clone`            | ✅      | Attribution notes synced to/from the remote. Fetched notes are merged with local ones, never replace them. [View Code](https://github.com/autter-dev/autter-cli/blob/f3da782e93c492303e44d14805179123d1740e7f/src/commands/hooks/push_hooks.rs#L7-L30) |
+| `git rebase`                                                    | ✅      | Attribution preserved. |
+| `git cherry-pick`                                               | ✅      | Attribution preserved. |
+| `git stash` / `git stash pop`                                  | ✅      | Attribution preserved. |
+| `git merge --squash`                                            | ✅      | Attribution preserved. |
+| `git reset --soft`                                              | ✅      | Attribution preserved. |
+| `git reset --mixed`                                            | ✅      | Attribution preserved. |
+| `git reset --hard`                                              | ✅      | Attribution preserved for commits that remain in history. |
+| `git merge` (merge commit)                                      | ✅      | Attribution preserved. |
+| `git commit --amend`                                            | ✅      | Attribution preserved, including unstaged and partially staged changes. |
+| `git checkout` / `git switch` (branches)                       | ✅      | Attribution follows the working tree across branch changes. |
+| `git pull` (fast-forward / `--rebase`)                          | ✅      | Attribution preserved, including autostashed changes. |
+| `git push` / `git pull` / `git fetch` / `git clone`            | ✅      | Attribution notes synced to/from the remote. Fetched notes are merged with local ones, never replace them. |
 | `git mv`                                                        | ✅      | Attribution follows the moved file, including through rebases and blame.     |
 | `git filter-branch` / `git filter-repo`                        | ❌      | Bulk history rewrites are not tracked.                                        |
 | `git replace`                                                  | ❌      | Object replacements are not tracked.                                         |
@@ -399,6 +425,20 @@ GitHub, GitLab, Bitbucket, Azure DevOps:
 | Squash and Merge                                                | ✅      | Requires [Autter for Teams](https://cal.com/sagnik-autter/15min) or [Open Source CI Actions](https://autter.dev/docs/cli/command-reference#ci) to preserve attribution. |
 | Rebase and Merge                                                | ✅      | Requires [Autter for Teams](https://cal.com/sagnik-autter/15min) or [Open Source CI Actions](https://autter.dev/docs/cli/command-reference#ci) to preserve attribution. |
 
+## Documentation
+
+- [CI Actions](https://autter.dev/docs/cli/command-reference#ci) — preserve attribution through Rebase and Merge and Squash and Merge.
+- [How Autter Works](https://autter.dev/docs/cli/how-autter-works)
+- [Stats command](https://autter.dev/docs/cli/commit-stats) — aggregate % AI stats across commits.
+- [Scripting and CI](docs/scripting.md) — `--json` output, exit codes, `--strict`, and a GitHub Actions example.
+- [AI Blame](https://autter.dev/docs/cli/ai-blame)
+- [Config](https://autter.dev/docs/cli/configuration)
+- [Add support for an agent in Autter](https://autter.dev/docs/guides/add-your-agent)
+- Install Autter in background agents (Claude Code on the web, Codex Cloud, Cursor background agents, Devin): run the [install script](https://autter.dev/docs/cli/install) in the agent environment's setup step. There are no agent-specific guides yet.
+- [Supported agents and editors](docs/agents.md)
+- [System investigations](docs/system-investigations.md)
+- [Full install and setup guide](INSTALL.md)
+
 ## Acknowledgments
 
 Autter builds on the foundation laid by the original authors of **[git-ai](https://github.com/git-ai-project/git-ai)**, who first showed that AI-code attribution could live natively inside a repository rather than in an external service. Their work is the starting point everything here grew from, and we're grateful for it.
@@ -406,20 +446,5 @@ Autter builds on the foundation laid by the original authors of **[git-ai](https
 The key idea we carried forward and built on is **Git Notes**. Git Notes let you attach metadata to a commit *after* it already exists, without rewriting the commit or touching its tree — so attribution can be recorded, moved, and merged independently of the code itself. Autter stores its line-level authorship data in a dedicated `refs/notes/ai` namespace, which is what makes attribution survive `rebase`, `squash`, `stash`, `cherry-pick`, and the other history rewrites, and what lets the same data sync across machines and the platform. We took that primitive and extended it into the full [Autter standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md) for tracking AI-generated code.
 
 ## License
-Apache 2.0
 
-### System investigations
-
-Use `autter ask` for evidence-backed system questions ("why did this happen and what is the impact"), `autter lineage <issue-id>` to go from a Runtime issue to the release, commit, PR, owner and AI authorship behind it, `autter logs` for structured Runtime log queries, and `autter threads` to search and resume the same private debugging history as Dashboard Ask. See [usage and examples](docs/system-investigations.md).
-
-### Repository memory
-
-Use `autter memory search "<question>"` to rank what Autter knows about the repository you're in (its shared memory pages, learnings, production lessons, team rules, past findings, wiki and code) by meaning, `autter memory for [<file>...]` to read the memory's area pages for the files you're editing (with what worked and what didn't there), and `autter memory show`, `areas` and `ledger` to browse it. Add `--json` for coding agents. Nothing is sent in local mode or for repositories excluded from sharing.
-
-For coding agents, `autter context "<task>"` is the one call to start with: the memory facts (with `rmf_…` ids to cite), wiki pages and code structure that matter for the task, ranked and cut to a token budget, as Markdown. It is the CLI form of the `get_context` MCP tool, and the `repo-memory` skill tells agents to use it when the Autter MCP server isn't connected. `autter memory skills install` writes the repository's memory skill into the checkout (`.agents/skills/autter-repo-memory/SKILL.md` and a Cursor rule) so teammates' agents get it from git.
-
-When a review's generated tests catch a bug, the failing test is not committed to the PR. On the PR's branch, `autter tests run` writes the failing tests Autter kept into your checkout and runs them with their framework's command (it asks first: the tests are model-written and run with your environment). `autter tests list` shows what Autter wrote and why each failed, and `autter tests clean` removes the files again. A test that used Autter's temporary database runs only with `--database-url` pointing at a scratch database.
-
-### Connect your agents to Autter's MCP server
-
-`autter mcp connect` adds Autter's MCP server to every installed agent's user-level config (Claude Code, Codex, Cursor, VS Code, Gemini CLI, OpenCode). Only the URL is written; each agent signs you in with your Autter account the first time it uses it. `--dry-run` shows the changes, `--agent <name>` picks agents, and `autter mcp disconnect` removes the entry again.
+[Apache 2.0](LICENSE)
