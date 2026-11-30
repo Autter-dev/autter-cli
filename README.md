@@ -1,6 +1,6 @@
 <h1>
   <img src="assets/docs/autter.png" alt="" width="44" height="44" align="top">
-  autter
+  autter CLI
 </h1>
 
 **git blame for AI.** Know which agent, model and prompt wrote every line.
@@ -19,9 +19,9 @@ curl -fsSL https://api.autter.dev/install.sh | bash
        alt="autter blame marks each line as human or AI and lists the agent, model and prompt behind the AI lines; autter blame --why then shows the prompt that wrote one line">
 </p>
 
-Windows, npm and other options are under [Install](#install). No account needed: attribution, blame and stats run locally.
+Windows, npm and other options are under [Install](#install). No account needed: the CLI works fully offline, and connects to [Autter](https://autter.dev) when you want team features.
 
-Autter is an open source git extension that records which lines of your code were written by AI. Each AI line is tied to the **agent, model and prompt** that produced it, in Git Notes that travel with the repository, so the reasoning behind the code stays with the code instead of in a chat window. You keep prompting and committing the way you already do.
+The **autter CLI** is an open source git extension that records which lines of your code were written by AI. Each AI line is tied to the **agent, model and prompt** that produced it, in Git Notes that travel with the repository, so the reasoning behind the code stays with the code instead of in a chat window. You keep prompting and committing the way you already do.
 
 - `autter blame <file>` is `git blame` with AI attribution on every line.
 - `autter blame --why <file>:<line>` shows the agent, model, commit and prompt behind one line.
@@ -37,6 +37,38 @@ On commit, Autter prints the split for that commit:
 you  ██░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ ai
      6%                                  94%
 ```
+
+## Two ways to use it
+
+The CLI works on its own, offline. Connecting it to Autter is optional, and you can switch either way at any time with `autter onboard`.
+
+| | **Offline (local-only)** | **With Autter** |
+|---|---|---|
+| Set up | `autter onboard --local` | `autter onboard`, then pick "connect" (or `autter login`) |
+| Account | None | Your Autter organization |
+| Where data lives | Git Notes in your repository (`refs/notes/ai`) and on this machine | Notes and prompt transcripts in your organization's own database |
+| What you get | `blame`, `blame --why`, `show-prompt`, `stats`, `diff`, `log`, `wrapped`, `verify` | Everything offline gives you, plus cross-repository dashboards, prompt search, team and contributor analytics, and [More commands](#more-commands) such as `ask`, `memory`, `context` and `lineage` |
+| Network | None. Notes travel with `git push` and `git fetch` to your own remote | Authenticated Autter API |
+
+### Offline
+
+```bash
+autter onboard --local
+# prompt, commit as usual, then:
+autter blame src/main.rs
+autter stats HEAD~10..HEAD
+```
+
+Attribution, blame and stats run entirely on your machine; no code, prompts or usage data leave it. Prompt transcripts stay on the machine that made the commit.
+
+### With Autter
+
+```bash
+autter onboard          # pick "connect" and approve the device in your browser
+autter whoami
+```
+
+Attribution keeps working the same way; Autter adds the organization-wide view on top. To go back to offline: `autter logout && autter onboard --local --force`. Details are in [Connect to the Autter platform](#connect-to-the-autter-platform-optional).
 
 ## Install
 
