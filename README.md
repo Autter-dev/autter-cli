@@ -5,6 +5,7 @@
 
 **git blame for AI.** Know which agent, model and prompt wrote every line.
 
+[![Discussions](https://img.shields.io/github/discussions/Autter-dev/autter-cli?style=flat-square)](https://github.com/Autter-dev/autter-cli/discussions)
 [![Release](https://img.shields.io/github/v/release/Autter-dev/autter-cli?style=flat-square)](https://github.com/Autter-dev/autter-cli/releases)
 [![npm](https://img.shields.io/npm/v/@autter/cli?style=flat-square)](https://www.npmjs.com/package/@autter/cli)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square)](LICENSE)
@@ -216,7 +217,9 @@ For a year at a glance, `autter wrapped` draws a screenshot-ready card of your A
 - 🔒 **Safe prompt storage** — each AI line traces back to the prompt that produced it. Sessions are scanned, redacted, and stored outside git, keeping repos lean, enabling access control, and stopping PII or secrets from leaking.
 - 🌐 **Git-native and open** — Autter authored the [open standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md) for tracking AI-generated code in Git Notes.
 
-Want a closer look? [**Meet the maintainers**](https://cal.com/sagnik-autter/15min).
+Want a closer look?
+
+<a href="https://cal.com/sagnik-autter/15min" target="_blank"><img src="assets/docs/buttons/meet-the-maintainers.svg" alt="Meet the maintainers" height="40" /></a>
 
 ## Connect to the Autter platform (optional)
 
@@ -317,7 +320,7 @@ When a review's generated tests catch a bug, the failing test is not committed t
 
 ## For teams and enterprises
 
-[**Get early access**](https://cal.com/sagnik-autter/15min)
+<a href="https://cal.com/sagnik-autter/15min" target="_blank"><img src="assets/docs/buttons/get-early-access.svg" alt="Get early access" height="40" /></a>
 
 **Autter for Teams** rolls Autter out across your whole organization. Connect GitHub, GitLab, Bitbucket, or Azure DevOps to get aggregate insight across every repository, plus the full trace of each agent session — from the first prompt to production.
 
@@ -402,18 +405,18 @@ Git rewrite operations:
 
 | Operation                                                       | Status | Notes                                                                        |
 | --------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------- |
-| `git rebase`                                                    | ✅      | Attribution preserved. |
-| `git cherry-pick`                                               | ✅      | Attribution preserved. |
-| `git stash` / `git stash pop`                                  | ✅      | Attribution preserved. |
-| `git merge --squash`                                            | ✅      | Attribution preserved. |
-| `git reset --soft`                                              | ✅      | Attribution preserved. |
-| `git reset --mixed`                                            | ✅      | Attribution preserved. |
-| `git reset --hard`                                              | ✅      | Attribution preserved for commits that remain in history. |
+| `git rebase`                                                    | ✅      | Attribution preserved. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/authorship/rebase_authorship.rs#L1810) |
+| `git cherry-pick`                                               | ✅      | Attribution preserved. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/authorship/rebase_authorship.rs#L3364) |
+| `git stash` / `git stash pop`                                  | ✅      | Attribution preserved. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/daemon.rs#L3516) |
+| `git merge --squash`                                            | ✅      | Attribution preserved. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/authorship/rebase_authorship.rs#L374) |
+| `git reset --soft`                                              | ✅      | Attribution preserved. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/authorship/rebase_authorship.rs#L4602) |
+| `git reset --mixed`                                            | ✅      | Attribution preserved. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/authorship/rebase_authorship.rs#L4602) |
+| `git reset --hard`                                              | ✅      | Attribution preserved for commits that remain in history. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/daemon.rs#L4489) |
 | `git merge` (merge commit)                                      | ✅      | Attribution preserved. |
-| `git commit --amend`                                            | ✅      | Attribution preserved, including unstaged and partially staged changes. |
-| `git checkout` / `git switch` (branches)                       | ✅      | Attribution follows the working tree across branch changes. |
-| `git pull` (fast-forward / `--rebase`)                          | ✅      | Attribution preserved, including autostashed changes. |
-| `git push` / `git pull` / `git fetch` / `git clone`            | ✅      | Attribution notes synced to/from the remote. Fetched notes are merged with local ones, never replace them. |
+| `git commit --amend`                                            | ✅      | Attribution preserved, including unstaged and partially staged changes. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/authorship/rebase_authorship.rs#L4322) |
+| `git checkout` / `git switch` (branches)                       | ✅      | Attribution follows the working tree across branch changes. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/daemon.rs#L2012) |
+| `git pull` (fast-forward / `--rebase`)                          | ✅      | Attribution preserved, including autostashed changes. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/daemon.rs#L1962) |
+| `git push` / `git pull` / `git fetch` / `git clone`            | ✅      | Attribution notes synced to/from the remote. Fetched notes are merged with local ones, never replace them. [View Code](https://github.com/Autter-dev/autter-cli/blob/19ce8af399dcb3879d23205beb2c2206611cb560/src/daemon.rs#L1830) |
 | `git mv`                                                        | ✅      | Attribution follows the moved file, including through rebases and blame.     |
 | `git filter-branch` / `git filter-repo`                        | ❌      | Bulk history rewrites are not tracked.                                        |
 | `git replace`                                                  | ❌      | Object replacements are not tracked.                                         |
