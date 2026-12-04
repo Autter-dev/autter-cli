@@ -28,6 +28,13 @@ pub enum Message {
     ToolUse {
         name: String,
         input: serde_json::Value,
+        /// The agent's own id for this tool call (Claude's `tool_use` block
+        /// `id`, Codex's `call_id`). Checkpoints record the same id from the
+        /// hook input (`tool_use_id`), so a line can point at the exact call
+        /// that wrote it. Absent in transcripts stored before ids were kept,
+        /// and for agents whose transcripts carry no id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         timestamp: Option<String>,
     },
@@ -57,10 +64,11 @@ impl Message {
     }
 
     /// Create a tool use message
-    pub fn tool_use(name: String, input: serde_json::Value) -> Self {
+    pub fn tool_use(name: String, input: serde_json::Value, id: Option<String>) -> Self {
         Message::ToolUse {
             name,
             input,
+            id,
             timestamp: None,
         }
     }
@@ -229,15 +237,21 @@ mod tests {
     #[test]
     fn test_message_tool_use() {
         let input = json!({"param": "value"});
-        let msg = Message::tool_use("read_file".to_string(), input.clone());
+        let msg = Message::tool_use(
+            "read_file".to_string(),
+            input.clone(),
+            Some("toolu_01".to_string()),
+        );
         match msg {
             Message::ToolUse {
                 name,
                 input: tool_input,
+                id,
                 timestamp,
             } => {
                 assert_eq!(name, "read_file");
                 assert_eq!(tool_input, input);
+                assert_eq!(id.as_deref(), Some("toolu_01"));
                 assert_eq!(timestamp, None);
             }
             _ => panic!("Expected ToolUse message"),
@@ -258,7 +272,7 @@ mod tests {
         let plan_msg = Message::plan("Plan text".to_string(), None);
         assert_eq!(plan_msg.text(), Some(&"Plan text".to_string()));
 
-        let tool_msg = Message::tool_use("tool".to_string(), json!({}));
+        let tool_msg = Message::tool_use("tool".to_string(), json!({}), None);
         assert_eq!(tool_msg.text(), None);
     }
 
@@ -267,7 +281,7 @@ mod tests {
         let user_msg = Message::user("text".to_string(), None);
         assert!(!user_msg.is_tool_use());
 
-        let tool_msg = Message::tool_use("tool".to_string(), json!({}));
+        let tool_msg = Message::tool_use("tool".to_string(), json!({}), None);
         assert!(tool_msg.is_tool_use());
     }
 
@@ -312,7 +326,7 @@ mod tests {
     fn test_ai_transcript_without_tool_use() {
         let mut transcript = AiTranscript::new();
         transcript.add_message(Message::user("user msg".to_string(), None));
-        transcript.add_message(Message::tool_use("tool".to_string(), json!({})));
+        transcript.add_message(Message::tool_use("tool".to_string(), json!({}), None));
         transcript.add_message(Message::assistant("assistant msg".to_string(), None));
 
         let filtered = transcript.without_tool_use();
@@ -466,5 +480,47 @@ mod tests {
 
         assert_eq!(t1, t2);
         assert_ne!(t1, t3);
+    }
+
+    #[test]
+    fn test_tool_use_id_round_trips() {
+        let msg = Message::ToolUse {
+            name: "Write".to_string(),
+            input: json!({"file_path": "hello.py"}),
+            id: Some("toolu_017eJUTKxEGKFWWtVD54v9vx".to_string()),
+            timestamp: Some("2025-01-01T12:00:02Z".to_string()),
+        };
+        let value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(value["type"], "tool_use");
+        assert_eq!(value["id"], "toolu_017eJUTKxEGKFWWtVD54v9vx");
+
+        let back: Message = serde_json::from_value(value).unwrap();
+        assert_eq!(back, msg);
+    }
+
+    #[test]
+    fn test_tool_use_without_id_omits_field() {
+        let msg = Message::tool_use("tool".to_string(), json!({}), None);
+        let value = serde_json::to_value(&msg).unwrap();
+        assert!(value.get("id").is_none());
+    }
+
+    #[test]
+    fn test_stored_tool_use_without_id_still_parses() {
+        // Transcripts stored before tool-use ids were kept have no `id`.
+        let json = r#"{"messages":[
+            {"type":"user","text":"Write hello.py"},
+            {"type":"tool_use","name":"Write","input":{"file_path":"hello.py"},"timestamp":"2025-01-01T12:00:02Z"}
+        ]}"#;
+        let transcript: AiTranscript = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            transcript.messages[1],
+            Message::ToolUse {
+                name: "Write".to_string(),
+                input: json!({"file_path": "hello.py"}),
+                id: None,
+                timestamp: Some("2025-01-01T12:00:02Z".to_string()),
+            }
+        );
     }
 }
