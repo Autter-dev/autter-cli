@@ -565,31 +565,33 @@ enum Role {
 }
 
 fn event_role(event: &Value) -> Role {
-    // Codex uses type="message" with a separate role field.
-    if let Some(role) = event.get("role").and_then(Value::as_str) {
-        if role.eq_ignore_ascii_case("user") {
-            return Role::User;
-        }
-        if role.eq_ignore_ascii_case("assistant") {
-            return Role::Assistant;
-        }
-    }
-
-    let raw = event
-        .get("type")
-        .and_then(Value::as_str)
+    // Most specific field first: a top-level `role` (Codex, Cursor), then
+    // `message.role` (Claude Code, Droid, Pi: Droid and Pi write
+    // `type:"message"`, which says nothing about who spoke), then `type`
+    // (Claude Code's "user"/"assistant", Gemini). Roles other than
+    // user/assistant (system, tool, ...) fall through to the next field.
+    let known_role = |role: Option<&str>| match role {
+        Some(r) if r.eq_ignore_ascii_case("user") => Some(Role::User),
+        Some(r) if r.eq_ignore_ascii_case("assistant") => Some(Role::Assistant),
+        _ => None,
+    };
+    known_role(event.get("role").and_then(Value::as_str))
         .or_else(|| {
-            event
-                .get("message")
-                .and_then(|m| m.get("role"))
-                .and_then(Value::as_str)
+            known_role(
+                event
+                    .get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(Value::as_str),
+            )
         })
-        .unwrap_or("");
-    if raw.eq_ignore_ascii_case("user") {
-        Role::User
-    } else {
-        Role::Assistant
-    }
+        .unwrap_or_else(|| {
+            let raw = event.get("type").and_then(Value::as_str).unwrap_or("");
+            if raw.eq_ignore_ascii_case("user") {
+                Role::User
+            } else {
+                Role::Assistant
+            }
+        })
 }
 
 /// A string field as written (ids must match the hook's byte for byte), or
@@ -631,6 +633,70 @@ fn parse_transcript_events(raw: &str) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_message_roles_come_from_message_role() {
+        let user = serde_json::json!({"type":"message","id":"11111111","parentId":null,
+            "timestamp":"2026-03-31T10:00:01.000Z",
+            "message":{"role":"user","content":"Please update src/main.rs"}});
+        assert_eq!(
+            messages_from_event(&user),
+            vec![Message::User {
+                text: "Please update src/main.rs".to_string(),
+                timestamp: Some("2026-03-31T10:00:01.000Z".to_string()),
+            }]
+        );
+        let assistant = serde_json::json!({"type":"message","id":"22222222",
+            "timestamp":"2026-03-31T10:00:02.000Z",
+            "message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5",
+                "content":[{"type":"text","text":"I will update the file now."}]}});
+        let msgs = messages_from_event(&assistant);
+        assert!(
+            matches!(&msgs[..], [Message::Assistant { text, .. }] if text == "I will update the file now.")
+        );
+    }
+
+    #[test]
+    fn droid_message_roles_come_from_message_role() {
+        let user = serde_json::json!({"type":"message","id":"2e651873",
+            "timestamp":"2026-01-28T16:57:01.391Z",
+            "message":{"role":"user","content":[{"type":"text","text":"Update the comment"}]}});
+        let msgs = messages_from_event(&user);
+        assert!(matches!(&msgs[..], [Message::User { text, .. }] if text == "Update the comment"));
+        let assistant = serde_json::json!({"type":"message","id":"3931b94d",
+            "timestamp":"2026-01-28T16:57:15.899Z",
+            "message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}});
+        let msgs = messages_from_event(&assistant);
+        assert!(matches!(&msgs[..], [Message::Assistant { text, .. }] if text == "Done."));
+    }
+
+    #[test]
+    fn claude_code_roles_come_from_type_and_message_role() {
+        let event = serde_json::json!({"type":"user","message":{"role":"user","content":"hi"}});
+        assert!(matches!(
+            &messages_from_event(&event)[..],
+            [Message::User { .. }]
+        ));
+        let event = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":"hello"}});
+        assert!(matches!(
+            &messages_from_event(&event)[..],
+            [Message::Assistant { .. }]
+        ));
+    }
+
+    #[test]
+    fn codex_roles_come_from_role_field() {
+        let event = serde_json::json!({"type":"message","role":"user",
+            "content":[{"type":"input_text","text":"fix it"}]});
+        assert!(
+            matches!(&messages_from_event(&event)[..], [Message::User { text, .. }] if text == "fix it")
+        );
+        let event = serde_json::json!({"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":"fixed"}]});
+        assert!(
+            matches!(&messages_from_event(&event)[..], [Message::Assistant { text, .. }] if text == "fixed")
+        );
+    }
 
     #[test]
     fn parses_jsonl_transcript() {
