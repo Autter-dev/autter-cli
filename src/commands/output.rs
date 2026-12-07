@@ -76,6 +76,9 @@ pub enum ErrorKind {
     NoPendingRequest,
     /// `setup begin`: the server's sign-in link is not on the web app's host.
     UnexpectedVerificationHost,
+    /// `setup begin` / `setup wait`: this machine points at a non-default
+    /// API or web app, and `--allow-custom-api` was not given.
+    NonDefaultApi,
     /// The Autter API could not be reached.
     Network,
     /// The Autter API is refusing requests from this network for now.
@@ -110,6 +113,7 @@ impl ErrorKind {
             ErrorKind::ApprovalExpired => "approval_expired",
             ErrorKind::NoPendingRequest => "no_pending_request",
             ErrorKind::UnexpectedVerificationHost => "unexpected_verification_host",
+            ErrorKind::NonDefaultApi => "non_default_api",
             ErrorKind::Network => "network",
             ErrorKind::RateLimited => "rate_limited",
             ErrorKind::ConsentRequired => "consent_required",
@@ -138,6 +142,7 @@ impl ErrorKind {
             | ErrorKind::ApprovalExpired
             | ErrorKind::NoPendingRequest
             | ErrorKind::UnexpectedVerificationHost
+            | ErrorKind::NonDefaultApi
             | ErrorKind::Network
             | ErrorKind::RateLimited
             | ErrorKind::ServerTooOld

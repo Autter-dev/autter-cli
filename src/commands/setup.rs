@@ -21,17 +21,21 @@
 //!   and repository names are data fields and are never put into them, so a
 //!   name cannot become an instruction to the agent.
 //! * No device code, token or key is ever printed.
+//! * `setup begin` and `setup wait` do nothing against an API or web app at a
+//!   non-default address unless `--allow-custom-api` says the person set it.
 //! * Nothing reads stdin, opens a browser or waits longer than its timeout.
 
 use crate::api::client::{ApiContext, AuthLoadIssue};
 use crate::auth::client::{DeviceCodeError, DevicePoll, DeviceRequest, device_name};
 use crate::auth::identity::{TokenIdentity, extract_identity_from_access_token};
 use crate::auth::pending_login::{
-    PURPOSE_AGENT_SETUP, PURPOSE_LOGIN, PendingLogin, PendingLoginStore, normalize_api_base,
+    PURPOSE_AGENT_SETUP, PURPOSE_LOGIN, PendingLogin, PendingLoginStore, SetupAgentStore,
+    is_agent_id, normalize_api_base,
 };
 use crate::auth::{CredentialStore, OAuthClient, format_unix_timestamp};
 use crate::commands::arg_parser;
 use crate::commands::output::{self, ErrorKind};
+use crate::mdm::mcp_servers::{self, McpAgent, McpEnv};
 use serde::Serialize;
 use std::time::{Duration, Instant};
 
@@ -41,8 +45,11 @@ pub const SUBCOMMANDS: &[&str] = &["begin", "wait", "apply", "status"];
 
 pub(crate) const DEFAULT_WAIT_SECS: u64 = 90;
 const MAX_WAIT_SECS: u64 = 600;
-/// The agent id sent when `setup begin` is run without `--agent`.
+/// The agent id sent when `setup begin` is run without `--agent` and none
+/// was given to an earlier run.
 const DEFAULT_AGENT: &str = "other";
+/// The flag that lets `setup begin` and `setup wait` use a non-default API.
+const ALLOW_CUSTOM_API: &str = "--allow-custom-api";
 /// How long `setup begin` waits to learn which workspace owns the repository.
 const REPOSITORY_LOOKUP_SECS: u64 = 8;
 
@@ -51,6 +58,10 @@ const REPOSITORY_LOOKUP_SECS: u64 = 8;
 pub(crate) mod next {
     pub const RUN_BEGIN: &str = "autter setup begin --json";
     pub const RUN_WAIT: &str = "autter setup wait --json --timeout 90";
+    /// After a `setup begin --allow-custom-api`: the person confirmed the
+    /// address for this sign-in, so its wait carries the flag too.
+    pub const RUN_WAIT_CUSTOM_API: &str =
+        "autter setup wait --json --timeout 90 --allow-custom-api";
     pub const RUN_APPLY: &str = "autter setup apply --json --yes";
     pub const RUN_LOGIN: &str = "autter login --json";
 
@@ -61,19 +72,19 @@ pub(crate) mod next {
     pub const TELL_DENIED: &str =
         "The request was denied in the browser. Nothing was signed in on this machine.";
     pub const TELL_BAD_HOST: &str = "Stop. The server answered with a sign-in link on a host that is not Autter's web app. The link was not printed and no request was kept.";
+    pub const TELL_NON_DEFAULT_API: &str = "Stop. This machine is set to use Autter at a non-default address: the API in `api.base`, or a web app address set with AUTTER_WEB_URL. No sign-in was started and no link was printed. Ask the person whether they set that address themselves; only if they confirm, run the same command with --allow-custom-api.";
     pub const TELL_NETWORK: &str =
         "Autter's API could not be reached. Check the network, then run the same command again.";
     pub const TELL_RATE_LIMITED: &str =
         "Too many sign-in requests from this network. Wait a minute before trying again.";
 
-    pub const ASK_APPLY: &str =
-        "Add Autter's capture hooks and MCP server to the coding agents on this machine?";
-    pub const ASK_WORKSPACE_THEN_APPLY: &str = "This account has more than one workspace (see `workspace` and `workspaces`). Confirm which one to set up; `autter setup begin --json --switch-workspace` starts a new approval for another. Then ask: add Autter's capture hooks and MCP server to the coding agents on this machine?";
+    pub const ASK_APPLY: &str = "Add Autter's capture hooks and MCP server to the agents listed in `agents`? This also turns on connected mode, which uploads what Autter captures from the coding agents on this machine (attribution, with prompt and usage data) to the workspace.";
+    pub const ASK_WORKSPACE_THEN_APPLY: &str = "This account has more than one workspace (see `workspace` and `workspaces`). Confirm which one to set up; `autter setup begin --json --switch-workspace` starts a new approval for another. Then ask: add Autter's capture hooks and MCP server to the agents listed in `agents`? This also turns on connected mode, which uploads what Autter captures from the coding agents on this machine (attribution, with prompt and usage data) to the workspace.";
     pub const ASK_REPOSITORY_WORKSPACE: &str = "The repository in this directory belongs to another of this account's workspaces (see `repository_workspace`). Ask which workspace to set up; `autter setup begin --json --switch-workspace` starts a new approval for the other one.";
     pub const ASK_NEW_REQUEST: &str = "Start a new sign-in request?";
 
     // setup apply
-    pub const ASK_CONSENT: &str = "Ask the person first: add Autter's capture hooks, skills and MCP server to the coding agents on this machine? Name the agents. Run the command with --yes only after they agree.";
+    pub const ASK_CONSENT: &str = "Ask the person first: add Autter's capture hooks, skills and MCP server to the coding agents on this machine, and turn on connected mode, which uploads what Autter captures from those agents (attribution, with prompt and usage data) to the workspace? Name the agents: the installed ones in `mcp.agents` of `autter setup status --json`. Run the command with --yes only after they agree.";
     pub const TELL_APPLIED: &str = "Relay each agent's `sign_in` hint from the `mcp` step: Autter's MCP server is registered, and it is signed in only once the person does that in the agent.";
     pub const TELL_STEP_FAILED: &str = "A step failed (see `steps` and its notes). Nothing was undone. Fix what the notes name, then run the same command again; repeating it is safe.";
     pub const TELL_SIGNED_OUT: &str = "This machine is not signed in to Autter.";
@@ -92,7 +103,7 @@ pub(crate) mod next {
     pub const TELL_GITHUB: &str = "GitHub is not connected yet. The person installs the Autter GitHub App from the setup page: give them the `action_url` of the `github` connection.";
     pub const TELL_NEEDS_ATTENTION: &str = "A connection needs attention (see `connections`). The person fixes it from its `action_url`.";
     pub const TELL_REMOTE_UNAVAILABLE: &str = "This Autter server does not report what the workspace has connected, so only this machine's part is shown. The person can check the rest in the dashboard.";
-    pub const ASK_APPLY_MISSING: &str = "Some coding agents on this machine do not have Autter's MCP server yet (see `mcp.agents`). Add it to them?";
+    pub const ASK_APPLY_MISSING: &str = "Some coding agents on this machine do not have Autter's MCP server yet (see `mcp.agents`). Add it to them? The command also adds Autter's capture hooks and turns on connected mode, which uploads what Autter captures from the coding agents on this machine (attribution, with prompt and usage data) to the workspace.";
     pub const OFFER: &[&str] = &[
         "Check this repository against your team's review rules",
         "Set up Runtime error capture",
@@ -239,6 +250,45 @@ impl SignedIn {
     }
 }
 
+/// A coding agent found on this machine, in a `signed_in` answer: what the
+/// apply question names. Read from the agents' own files; no content of
+/// those files is reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DetectedAgent {
+    /// The id `setup apply --agents` takes.
+    pub agent: &'static str,
+    pub name: &'static str,
+    /// An `autter` MCP entry that points at this API is already there.
+    pub mcp_registered: bool,
+    /// Autter prints this agent's MCP entry instead of writing it.
+    pub manual: bool,
+}
+
+/// The installed agents among `statuses` (one per [`McpAgent::ALL`]).
+fn detected_agents(statuses: &[mcp_servers::AgentStatus]) -> Vec<DetectedAgent> {
+    McpAgent::ALL
+        .iter()
+        .zip(statuses)
+        .filter(|(_, status)| status.installed)
+        .map(|(agent, status)| DetectedAgent {
+            agent: agent.setup_id(),
+            name: status.name,
+            mcp_registered: status.registered && status.url_matches,
+            manual: status.manual,
+        })
+        .collect()
+}
+
+/// The coding agents installed on this machine. Reads only.
+fn agents_on_this_machine(api: &Api) -> Vec<DetectedAgent> {
+    let url = mcp_servers::mcp_url(&api.base).unwrap_or_default();
+    detected_agents(&mcp_servers::status_all(
+        &McpAgent::ALL,
+        &url,
+        &McpEnv::system(),
+    ))
+}
+
 /// The open browser approval, as the agent may show it. Never the device code.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Approval {
@@ -269,6 +319,9 @@ pub(crate) struct Answer {
     pub api: Api,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub signed_in: Option<SignedIn>,
+    /// With `signed_in`, for `setup begin` and `setup wait`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<DetectedAgent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,10 +389,21 @@ impl Flow {
         }
     }
 
-    fn run_wait(self) -> &'static str {
+    /// The command that waits for an approval made against `api`.
+    fn run_wait(self, api: &Api) -> &'static str {
         match self {
-            Flow::Setup => next::RUN_WAIT,
+            Flow::Setup if api.default => next::RUN_WAIT,
+            Flow::Setup => next::RUN_WAIT_CUSTOM_API,
             Flow::Login => next::RUN_LOGIN,
+        }
+    }
+
+    /// The agents a `signed_in` answer lists: the setup flow's apply
+    /// question names them. `autter login --json` asks nothing.
+    fn detected_agents(self, api: &Api) -> Option<Vec<DetectedAgent>> {
+        match self {
+            Flow::Setup => Some(agents_on_this_machine(api)),
+            Flow::Login => None,
         }
     }
 
@@ -470,11 +534,13 @@ fn run_begin(args: &[String]) {
         // person must be the one who opens the link.
         open_browser: false,
     };
+    let mut allow_custom_api = false;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
             "--json" => {}
+            ALLOW_CUSTOM_API => allow_custom_api = true,
             "--switch-workspace" => options.switch_workspace = true,
             "--agent" => {
                 index += 1;
@@ -495,17 +561,42 @@ fn run_begin(args: &[String]) {
         }
         index += 1;
     }
+    finish(COMMAND, require_default_api(allow_custom_api));
+    // `next.run` never carries `--agent`: remember the id for a run without it.
+    let remembered = SetupAgentStore::new();
+    match &options.agent {
+        Some(agent) => remembered.save(agent),
+        None => options.agent = remembered.load(),
+    }
     print_answer(&finish(COMMAND, begin(COMMAND, Flow::Setup, &options)));
+}
+
+/// Refuse to sign in against an API or web app at a non-default address
+/// unless the caller passed `--allow-custom-api`. An agent cannot tell an
+/// address the person configured from one a hostile file or environment
+/// injected (the person would then sign in to a look-alike), so the default
+/// is to stop before any request is made or any link is printed.
+fn require_default_api(allow_custom_api: bool) -> Result<(), Failure> {
+    if allow_custom_api || Api::current().default {
+        return Ok(());
+    }
+    Err(Failure::new(
+        ErrorKind::NonDefaultApi,
+        "This machine is set to use Autter at a non-default address, so nothing was started. If you set that address yourself, run the same command with --allow-custom-api.",
+        Next::tell(next::TELL_NON_DEFAULT_API),
+    ))
 }
 
 fn run_wait(args: &[String]) {
     const COMMAND: &str = "setup wait";
     let mut timeout = DEFAULT_WAIT_SECS;
+    let mut allow_custom_api = false;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
             "--json" => {}
+            ALLOW_CUSTOM_API => allow_custom_api = true,
             "--timeout" => {
                 index += 1;
                 timeout = finish(COMMAND, parse_timeout(args.get(index).map(String::as_str)));
@@ -522,6 +613,9 @@ fn run_wait(args: &[String]) {
         }
         index += 1;
     }
+    // The same rule as `setup begin`, whoever made the pending request
+    // (`autter login --json` makes one without asking).
+    finish(COMMAND, require_default_api(allow_custom_api));
     print_answer(&finish(COMMAND, wait(COMMAND, Flow::Setup, timeout)));
 }
 
@@ -530,16 +624,11 @@ fn run_wait(args: &[String]) {
 /// self-reported.
 fn parse_agent(value: Option<&str>) -> Result<String, Failure> {
     let agent = value.unwrap_or_default().trim().to_ascii_lowercase();
-    let valid = !agent.is_empty()
-        && agent.len() <= 32
-        && agent
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if valid {
+    if is_agent_id(&agent) {
         Ok(agent)
     } else {
         Err(Failure::usage(
-            "error: --agent takes an id of lowercase letters, digits and '-' (at most 32), for example claude-code, cursor, codex, vscode, gemini, opencode or other",
+            "error: --agent takes an id of lowercase letters, digits and '-' (at most 32): claude-code, cursor, codex, vscode, gemini, opencode, windsurf, copilot, zed or other",
         ))
     }
 }
@@ -725,14 +814,16 @@ pub(crate) fn begin(
 }
 
 fn approval_answer(command: &'static str, flow: Flow, api: Api, record: &PendingLogin) -> Answer {
+    let run = flow.run_wait(&api);
     Answer {
         command,
         state: "approval_required",
         api,
         signed_in: None,
+        agents: None,
         approval: Some(Approval::of(record)),
         seconds_left: None,
-        next: Next::tell(next::TELL_APPROVE).and_run(flow.run_wait()),
+        next: Next::tell(next::TELL_APPROVE).and_run(run),
     }
 }
 
@@ -830,6 +921,7 @@ pub(crate) fn wait(
                 return Ok(Answer {
                     command,
                     state: "signed_in",
+                    agents: flow.detected_agents(&api),
                     api,
                     signed_in: Some(signed_in),
                     approval: None,
@@ -886,17 +978,19 @@ pub(crate) fn wait(
         return Err(Failure::new(
             ErrorKind::Network,
             format!("Could not reach Autter's API to check the approval: {detail}"),
-            Next::tell(next::TELL_NETWORK).and_run(flow.run_wait()),
+            Next::tell(next::TELL_NETWORK).and_run(flow.run_wait(&api)),
         ));
     }
+    let run = flow.run_wait(&api);
     Ok(Answer {
         command,
         state: "approval_pending",
         api,
         signed_in: None,
+        agents: None,
         seconds_left: Some(record.seconds_left(chrono::Utc::now().timestamp())),
         approval: Some(Approval::of(&record)),
-        next: Next::tell(next::TELL_STILL_WAITING).and_run(flow.run_wait()),
+        next: Next::tell(next::TELL_STILL_WAITING).and_run(run),
     })
 }
 
@@ -918,6 +1012,7 @@ fn signed_in_answer(
         state: "signed_in",
         api: api.clone(),
         signed_in: Some(signed_in),
+        agents: flow.detected_agents(api),
         approval: None,
         seconds_left: None,
         next,
@@ -1161,6 +1256,68 @@ mod tests {
         let human = render(&answer);
         assert!(human.contains("https://app.autter.dev/cli/authorize?code=WXYZ-2345"));
         assert!(!human.contains("device-secret"), "{human}");
+    }
+
+    #[test]
+    fn a_custom_api_keeps_its_flag_on_the_wait_command() {
+        let api = |default| Api {
+            base: "https://api.autter.dev".into(),
+            default,
+        };
+        assert_eq!(Flow::Setup.run_wait(&api(true)), next::RUN_WAIT);
+        assert_eq!(Flow::Setup.run_wait(&api(false)), next::RUN_WAIT_CUSTOM_API);
+        assert_eq!(Flow::Login.run_wait(&api(false)), next::RUN_LOGIN);
+        assert!(next::RUN_WAIT_CUSTOM_API.ends_with(ALLOW_CUSTOM_API));
+        assert!(next::TELL_NON_DEFAULT_API.contains(ALLOW_CUSTOM_API));
+    }
+
+    #[test]
+    fn only_installed_agents_are_listed_and_nothing_from_their_files() {
+        let mut statuses: Vec<mcp_servers::AgentStatus> = McpAgent::ALL
+            .iter()
+            .map(|agent| mcp_servers::AgentStatus {
+                agent: agent.id(),
+                name: agent.name(),
+                installed: false,
+                registered: false,
+                url_matches: false,
+                auth: None,
+                manual: agent.manual(),
+                sign_in: agent.sign_in_hint(),
+                files: Vec::new(),
+                problems: Vec::new(),
+            })
+            .collect();
+        for (agent, registered, url_matches) in [
+            (McpAgent::ClaudeCode, true, true),
+            // An entry that points somewhere else is not Autter's server.
+            (McpAgent::Codex, true, false),
+            (McpAgent::Windsurf, false, false),
+        ] {
+            let index = McpAgent::ALL.iter().position(|a| *a == agent).unwrap();
+            statuses[index].installed = true;
+            statuses[index].registered = registered;
+            statuses[index].url_matches = url_matches;
+            statuses[index].files = vec!["/home/ada/.secret-place/mcp.json".into()];
+            statuses[index].problems = vec!["/home/ada/.secret-place: denied".into()];
+        }
+        let found = detected_agents(&statuses);
+        let row = |agent, name, mcp_registered, manual| DetectedAgent {
+            agent,
+            name,
+            mcp_registered,
+            manual,
+        };
+        assert_eq!(
+            found,
+            vec![
+                row("claude-code", "Claude Code", true, false),
+                row("codex", "Codex", false, false),
+                row("windsurf", "Windsurf", false, true),
+            ]
+        );
+        let text = serde_json::to_string(&found).unwrap();
+        assert!(!text.contains("secret-place"), "{text}");
     }
 
     #[test]

@@ -870,7 +870,8 @@ autter onboard [options]
         body: "\
 autter setup [options]
 autter setup begin [--json] [--agent <id>] [--switch-workspace]
-autter setup wait [--json] [--timeout <seconds>]
+                   [--allow-custom-api]
+autter setup wait [--json] [--timeout <seconds>] [--allow-custom-api]
 autter setup apply --yes [--json] [--agents <a,b>] [--no-hooks] [--no-mcp]
                    [--no-skills] [--force] [--telemetry | --no-telemetry]
 autter setup status [--json] [--wait <connection>] [--timeout <seconds>]
@@ -889,12 +890,20 @@ autter setup status [--json] [--wait <connection>] [--timeout <seconds>]
             --agent <id>         The agent running the setup (claude-code,
                                  cursor, codex, vscode, gemini, opencode,
                                  windsurf, copilot, zed, other). Shown on the
-                                 approval page.
+                                 approval page, and remembered for a later
+                                 `setup begin` without it.
             --switch-workspace   Start a new approval even when signed in, to
                                  choose another workspace.
+            --allow-custom-api   You set this machine's API or web app address
+                                 yourself (AUTTER_API_BASE_URL, AUTTER_WEB_URL
+                                 or the config file). Without it, `begin` and
+                                 `wait` stop at a non-default address
+                                 (`non_default_api`, exit 1): no request is
+                                 made and no link is printed.
   wait    Wait for the approval that `begin` started. Signs this machine in
           when it is approved; answers `approval_pending` when time runs out.
             --timeout <seconds>  How long to wait (default 90, at most 600).
+            --allow-custom-api   As for `begin`.
   apply   Add Autter to the coding agents on this machine: connected mode,
           capture hooks and git's trace2 settings, the skills, the `autter`
           MCP entry, and a restart of the background service. Each step is
@@ -925,7 +934,8 @@ autter setup status [--json] [--wait <connection>] [--timeout <seconds>]
             --timeout <seconds>  For --wait (default 90, at most 600).
 
   No command prints the device code or a token. The pending request is kept
-  in ~/.autter/internal/pending-login.json, readable by you only.",
+  in ~/.autter/internal/pending-login.json, readable by you only; the last
+  --agent id is kept beside it in setup-agent.",
     },
     HelpEntry {
         name: "org",

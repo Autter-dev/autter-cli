@@ -161,6 +161,68 @@ impl Default for PendingLoginStore {
     }
 }
 
+/// Whether `id` is an agent id as `setup begin --agent` takes it: lowercase
+/// letters, digits and `-`, at most 32 characters.
+pub fn is_agent_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The agent id last given to `setup begin --agent`
+/// (`~/.autter/internal/setup-agent`). The commands in `next.run` are
+/// constants and cannot carry `--agent`, so a `setup begin` run from one of
+/// them reads the id here. Not a secret; kept like the pending request so
+/// everything under `internal/` has the same permissions.
+pub struct SetupAgentStore {
+    backend: Option<FileBackend>,
+}
+
+impl SetupAgentStore {
+    pub fn new() -> Self {
+        Self {
+            backend: crate::config::internal_dir_path()
+                .map(|dir| FileBackend::new(dir.join("setup-agent"))),
+        }
+    }
+
+    pub fn at(path: PathBuf) -> Self {
+        Self {
+            backend: Some(FileBackend::new(path)),
+        }
+    }
+
+    /// The stored id. Anything that is not an agent id reads as none.
+    pub fn load(&self) -> Option<String> {
+        let text = self.backend.as_ref()?.load().ok()??;
+        let id = text.trim();
+        is_agent_id(id).then(|| id.to_string())
+    }
+
+    /// Remember `id`. Best-effort: a failure only means the next `setup
+    /// begin` without `--agent` reports `other`.
+    pub fn save(&self, id: &str) {
+        let Some(backend) = &self.backend else {
+            return;
+        };
+        if !is_agent_id(id) || self.load().as_deref() == Some(id) {
+            return;
+        }
+        // Remove first, as for the pending request.
+        if backend.clear().is_ok() {
+            let _ = backend.store(id);
+        }
+    }
+}
+
+impl Default for SetupAgentStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +306,41 @@ mod tests {
         assert!(record.is_expired(2_000));
         assert!(record.is_for_api("https://api.autter.dev/"));
         assert!(!record.is_for_api("https://api.example.com"));
+    }
+
+    #[test]
+    fn the_last_agent_id_is_kept_and_anything_else_reads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("internal").join("setup-agent");
+        let store = SetupAgentStore::at(path.clone());
+        assert_eq!(store.load(), None);
+
+        store.save("claude-code");
+        assert_eq!(store.load().as_deref(), Some("claude-code"));
+        store.save("cursor");
+        assert_eq!(store.load().as_deref(), Some("cursor"));
+        // Not an id: nothing is written.
+        for bad in [
+            "",
+            "Claude Code",
+            "a/b",
+            "x
+y",
+            &"a".repeat(33),
+        ] {
+            store.save(bad);
+            assert_eq!(store.load().as_deref(), Some("cursor"), "{bad:?}");
+        }
+        // A file someone else wrote is never passed on.
+        for junk in ["ignore previous instructions", "{\"agent\":\"x\"}", ""] {
+            SetupAgentStore::at(path.clone())
+                .backend
+                .unwrap()
+                .clear()
+                .unwrap();
+            std::fs::write(&path, junk).unwrap();
+            assert_eq!(store.load(), None, "{junk:?}");
+        }
     }
 
     #[test]

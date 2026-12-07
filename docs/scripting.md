@@ -60,6 +60,7 @@ can take are listed in the schema's `error` entry and below.
 | `approval_expired` | 1 | `setup wait`, `login --json`: the sign-in request expired before it was approved |
 | `no_pending_request` | 1 | `setup wait`: no sign-in request is open on this machine |
 | `unexpected_verification_host` | 1 | `setup begin`, `login --json`: the server's sign-in link is not on Autter's web app, so it was not printed |
+| `non_default_api` | 1 | `setup begin`, `setup wait`: this machine points at a non-default API or web app address and `--allow-custom-api` was not passed; no request was made and no link was printed |
 | `network` | 1 | The setup commands, `org`, `connect`: Autter's API could not be reached |
 | `rate_limited` | 1 | The setup commands, `connect`: Autter's API is refusing requests from this network for now |
 | `consent_required` | 2 | `setup apply` without `--yes`: nothing was changed |
@@ -167,8 +168,8 @@ and none waits longer than its `--timeout` (default 90 seconds, at most 600).
 
 | Command | What it does | `state` on success |
 |---|---|---|
-| `autter setup begin --json [--agent <id>] [--switch-workspace]` | Says who is signed in. When nobody is, starts one browser approval and prints its link in `approval.url`; a request that is still open is shown again | `signed_in`, `approval_required` |
-| `autter setup wait --json [--timeout <s>]` | Waits for that approval and signs the machine in | `signed_in`, `approval_pending` (time ran out, the request is still open) |
+| `autter setup begin --json [--agent <id>] [--switch-workspace] [--allow-custom-api]` | Says who is signed in, with the coding agents found on this machine in `agents`. When nobody is, starts one browser approval and prints its link in `approval.url`; a request that is still open is shown again. The last `--agent` id is remembered for a run without it | `signed_in`, `approval_required` |
+| `autter setup wait --json [--timeout <s>] [--allow-custom-api]` | Waits for that approval and signs the machine in | `signed_in`, `approval_pending` (time ran out, the request is still open) |
 | `autter setup apply --json --yes [--agents <a,b>] [--no-hooks] [--no-mcp] [--no-skills] [--force]` | Connected mode, capture hooks, skills, the `autter` MCP entry, a restart of the background service. One entry in `steps` per step, each `done`, `unchanged`, `skipped` or `failed` | `applied` |
 | `autter setup status --json [--wait <connection>] [--timeout <s>]` | What is set up on this machine and what the workspace has connected (`github`, `repositories`, `runtime`, `slack`, `issues`), with a `pending` list and `complete` | `signed_out`, `pending`, `complete` |
 | `autter login --json [--no-browser] [--timeout <s>]` | Sign-in alone, in two calls: the first prints the approval link, the same command run again waits | `approval_required`, `approval_pending`, `signed_in` |
@@ -182,7 +183,11 @@ next) and `offer` (things to suggest once setup is done). Their text is fixed
 in the CLI; it is never built from a name the server or a repository supplied.
 
 When one of these commands fails, the document keeps its fields, gains an
-`error` object, and `state` is the error's code. `setup apply` without `--yes`
+`error` object, and `state` is the error's code. `setup begin` and `setup wait`
+stop with `non_default_api` (exit 1) when `api.default` is false, that is when
+`AUTTER_API_BASE_URL`, `AUTTER_WEB_URL` or the config file points the CLI
+somewhere else: pass `--allow-custom-api` if you set that address yourself.
+`setup apply` without `--yes`
 changes nothing and exits 2 (`consent_required`); it exits 1 (`step_failed`)
 when a step failed, and running it again is safe. `setup status` exits 0 once
 it has reported, also when the machine is signed out or the server has no

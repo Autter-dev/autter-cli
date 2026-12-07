@@ -32,6 +32,7 @@
             "approval_expired",
             "no_pending_request",
             "unexpected_verification_host",
+            "non_default_api",
             "network",
             "rate_limited",
             "consent_required",
@@ -711,8 +712,22 @@
         "interval_seconds": { "type": "integer" }
       }
     },
+    "setup_agents": {
+      "description": "In a signed_in answer of setup begin and setup wait: the coding agents found on this machine, which the question in next.ask_user names. agent is the id setup apply --agents takes. mcp_registered: an `autter` MCP entry that points at this API is already in the agent's user-level configuration. manual: autter prints this agent's MCP entry instead of writing it. Read from the agents' files; nothing from those files is reported.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["agent", "name", "mcp_registered", "manual"],
+        "properties": {
+          "agent": { "type": "string" },
+          "name": { "type": "string" },
+          "mcp_registered": { "type": "boolean" },
+          "manual": { "type": "boolean" }
+        }
+      }
+    },
     "setup_begin": {
-      "description": "autter setup begin --json. state signed_in: account, workspace, workspaces_total and workspaces are present, approval is not. state approval_required: approval is present. A failure has an error object and state is its code (unexpected_verification_host, network, rate_limited, usage_error, runtime_error).",
+      "description": "autter setup begin --json [--agent <id>] [--switch-workspace] [--allow-custom-api]. state signed_in: account, workspace, workspaces_total, workspaces and agents are present, approval is not. state approval_required: approval is present. A failure has an error object and state is its code (non_default_api, unexpected_verification_host, network, rate_limited, usage_error, runtime_error). non_default_api (exit 1): api.default is false and --allow-custom-api was not passed; no request was made and no link is printed.",
       "type": "object",
       "required": ["schema_version", "command", "state", "api", "next"],
       "properties": {
@@ -720,7 +735,7 @@
         "command": { "type": "string", "const": "setup begin" },
         "state": {
           "type": "string",
-          "enum": ["signed_in", "approval_required", "unexpected_verification_host", "network", "rate_limited", "usage_error", "runtime_error"]
+          "enum": ["signed_in", "approval_required", "non_default_api", "unexpected_verification_host", "network", "rate_limited", "usage_error", "runtime_error"]
         },
         "api": { "$ref": "#/$defs/setup_api" },
         "account": { "$ref": "#/$defs/setup_account" },
@@ -728,13 +743,14 @@
         "workspaces_total": { "type": "integer" },
         "workspaces": { "$ref": "#/$defs/setup_workspaces" },
         "repository_workspace": { "$ref": "#/$defs/setup_repository_workspace" },
+        "agents": { "$ref": "#/$defs/setup_agents" },
         "approval": { "$ref": "#/$defs/setup_approval" },
         "next": { "$ref": "#/$defs/setup_next" },
         "error": { "$ref": "#/$defs/error" }
       }
     },
     "setup_wait": {
-      "description": "autter setup wait --json [--timeout <seconds>]. state signed_in (exit 0): the tokens are stored and the account fields of setup_begin are present. state approval_pending (exit 0): time ran out and the request is still open for seconds_left. A failure (exit 1) has an error object and state is its code: approval_denied, approval_expired, no_pending_request, network, usage_error (exit 2) or runtime_error.",
+      "description": "autter setup wait --json [--timeout <seconds>] [--allow-custom-api]. state signed_in (exit 0): the tokens are stored and the account fields and agents of setup_begin are present. state approval_pending (exit 0): time ran out and the request is still open for seconds_left. A failure (exit 1) has an error object and state is its code: approval_denied, approval_expired, no_pending_request, non_default_api (as for setup begin: nothing was polled), network, usage_error (exit 2) or runtime_error.",
       "type": "object",
       "required": ["schema_version", "command", "state", "api", "next"],
       "properties": {
@@ -742,7 +758,7 @@
         "command": { "type": "string", "const": "setup wait" },
         "state": {
           "type": "string",
-          "enum": ["signed_in", "approval_pending", "approval_denied", "approval_expired", "no_pending_request", "network", "usage_error", "runtime_error"]
+          "enum": ["signed_in", "approval_pending", "approval_denied", "approval_expired", "no_pending_request", "non_default_api", "network", "usage_error", "runtime_error"]
         },
         "api": { "$ref": "#/$defs/setup_api" },
         "account": { "$ref": "#/$defs/setup_account" },
@@ -750,6 +766,7 @@
         "workspaces_total": { "type": "integer" },
         "workspaces": { "$ref": "#/$defs/setup_workspaces" },
         "repository_workspace": { "$ref": "#/$defs/setup_repository_workspace" },
+        "agents": { "$ref": "#/$defs/setup_agents" },
         "approval": { "$ref": "#/$defs/setup_approval" },
         "seconds_left": { "type": "integer" },
         "next": { "$ref": "#/$defs/setup_next" },

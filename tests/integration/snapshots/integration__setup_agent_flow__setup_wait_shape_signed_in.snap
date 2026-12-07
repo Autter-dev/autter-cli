@@ -7,6 +7,14 @@ expression: shape_text(&done)
     "email": "string",
     "name": "string"
   },
+  "agents": [
+    {
+      "agent": "string",
+      "manual": "boolean",
+      "mcp_registered": "boolean",
+      "name": "string"
+    }
+  ],
   "api": {
     "base": "string",
     "default": "boolean"

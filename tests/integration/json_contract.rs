@@ -840,9 +840,22 @@ fn setup_commands_print_one_valid_document_when_they_fail() {
     for (def, args, code, error) in [
         (
             "setup_wait",
-            &["setup", "wait", "--json"][..],
+            &["setup", "wait", "--json", "--allow-custom-api"][..],
             1,
             "no_pending_request",
+        ),
+        // A non-default API without the flag: stopped before anything else.
+        (
+            "setup_wait",
+            &["setup", "wait", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_begin",
+            &["setup", "begin", "--json"][..],
+            1,
+            "non_default_api",
         ),
         (
             "setup_begin",
