@@ -20,7 +20,7 @@ const USER_CODE: &str = "WXYZ-2345";
 /// Tests talk to `http://127.0.0.1:<port>`, which has no `api` label to swap,
 /// so the web app the CLI expects is the default one.
 const APPROVAL_URL: &str = "https://app.autter.dev/cli/authorize?code=WXYZ-2345";
-const REFRESH_TOKEN: &str = "refresh-token-that-must-stay-secret";
+pub(crate) const REFRESH_TOKEN: &str = "refresh-token-that-must-stay-secret";
 const FAR_FUTURE: i64 = 4_102_444_800; // 2100-01-01
 
 fn orgs(count: usize) -> Value {
@@ -32,7 +32,7 @@ fn orgs(count: usize) -> Value {
 }
 
 /// An unsigned access token whose claims name `ada@example.com` in `acme`.
-fn access_token(org_count: usize) -> String {
+pub(crate) fn access_token(org_count: usize) -> String {
     let claims = json!({
         "sub": "user-1",
         "email": "ada@example.com",
@@ -46,14 +46,14 @@ fn access_token(org_count: usize) -> String {
     )
 }
 
-fn internal(repo: &TestRepo, file: &str) -> PathBuf {
+pub(crate) fn internal(repo: &TestRepo, file: &str) -> PathBuf {
     repo.test_home_path()
         .join(".autter")
         .join("internal")
         .join(file)
 }
 
-fn write_credentials(repo: &TestRepo, extra: Value, org_count: usize) {
+pub(crate) fn write_credentials(repo: &TestRepo, extra: Value, org_count: usize) {
     let mut creds = json!({
         "access_token": access_token(org_count),
         "refresh_token": REFRESH_TOKEN,
@@ -68,7 +68,7 @@ fn write_credentials(repo: &TestRepo, extra: Value, org_count: usize) {
     fs::write(path, creds.to_string()).unwrap();
 }
 
-fn sign_in(repo: &TestRepo) {
+pub(crate) fn sign_in(repo: &TestRepo) {
     write_credentials(repo, json!({}), 1);
 }
 
@@ -133,15 +133,19 @@ fn token_approved_mock(server: &mut mockito::Server) -> mockito::Mock {
 }
 
 /// Run autter against the mock API with stdin closed.
-fn autter(repo: &TestRepo, server: &mockito::Server, args: &[&str]) -> Run {
+pub(crate) fn autter(repo: &TestRepo, server: &mockito::Server, args: &[&str]) -> Run {
     autter_at(repo, &server.url(), args)
 }
 
-fn autter_at(repo: &TestRepo, api: &str, args: &[&str]) -> Run {
+pub(crate) fn autter_at(repo: &TestRepo, api: &str, args: &[&str]) -> Run {
     let output = repo
         .autter_command(args)
         .env("AUTTER_API_BASE_URL", api)
         .env_remove("AUTTER_WEB_URL")
+        // Nothing may point an agent's configuration outside the test home.
+        .env_remove("COPILOT_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("FLATPAK_XDG_CONFIG_HOME")
         .stdin(Stdio::null())
         .output()
         .expect("autter should run");
@@ -159,7 +163,7 @@ fn autter_at(repo: &TestRepo, api: &str, args: &[&str]) -> Run {
     run
 }
 
-fn document(run: &Run, def: &str, what: &str) -> Value {
+pub(crate) fn document(run: &Run, def: &str, what: &str) -> Value {
     let document = parse_document(run, what);
     assert_valid(&document, def, what);
     match document.get("error") {
@@ -255,8 +259,20 @@ fn begin_twice_makes_one_device_request_and_shows_the_same_link() {
 fn wait_answers_pending_until_the_request_is_approved_then_signs_in() {
     let repo = TestRepo::new();
     let mut server = mockito::Server::new();
-    device_code_mock(&mut server, APPROVAL_URL, 1);
+    // With no `--agent` the request still says it is an agent's setup.
+    let device = server
+        .mock("POST", "/worker/oauth/device/code")
+        .match_body(Matcher::PartialJson(json!({
+            "purpose": "agent_setup",
+            "agent": "other",
+        })))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(device_code_body(APPROVAL_URL))
+        .expect(1)
+        .create();
     begin(&repo, &server, &[]);
+    device.assert();
 
     let pending = token_error_mock(&mut server, "authorization_pending");
     let waiting = wait(&repo, &server, "0");

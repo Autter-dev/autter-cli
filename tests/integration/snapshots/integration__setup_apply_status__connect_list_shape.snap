@@ -1,0 +1,36 @@
+---
+source: tests/integration/setup_apply_status.rs
+expression: shape_text(&list)
+---
+{
+  "api": {
+    "base": "string",
+    "default": "boolean"
+  },
+  "command": "string",
+  "connections": [
+    {
+      "action_url": "string",
+      "detail": {
+        "accounts": [
+          "string"
+        ],
+        "pending_selection": "boolean"
+      },
+      "id": "string",
+      "required": "boolean",
+      "state": "string",
+      "who": "string"
+    }
+  ],
+  "next": {},
+  "schema_version": "integer",
+  "state": "string",
+  "workspace": {
+    "id": "string",
+    "name": "string",
+    "role": "string",
+    "slug": "string",
+    "url": "string"
+  }
+}

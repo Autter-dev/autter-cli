@@ -1,6 +1,6 @@
 use crate::config::skills_dir_path;
 use crate::error::AutterError;
-use crate::mdm::utils::{claude_config_dir, write_atomic};
+use crate::mdm::utils::{claude_config_dir, home_dir, write_atomic};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
@@ -42,7 +42,7 @@ pub struct SkillsInstallResult {
 
 /// Get the ~/.agents/skills directory path
 fn agents_skills_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".agents").join("skills"))
+    Some(home_dir().join(".agents").join("skills"))
 }
 
 fn claude_skills_dir() -> Option<PathBuf> {
@@ -51,7 +51,7 @@ fn claude_skills_dir() -> Option<PathBuf> {
 
 /// Get the ~/.cursor/skills directory path
 fn cursor_skills_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".cursor").join("skills"))
+    Some(home_dir().join(".cursor").join("skills"))
 }
 
 /// Link a skill directory to the target location.
@@ -117,6 +117,32 @@ fn remove_skill_link(link_path: &PathBuf) -> Result<(), AutterError> {
         }
     }
     Ok(())
+}
+
+/// Whether every embedded skill is already installed with this version's
+/// text, in `~/.autter/skills` and in each agent directory `install_skills`
+/// links it to. Read-only, so a caller can report "unchanged" instead of
+/// rewriting the directory.
+pub fn skills_current(installed_tools: &HashSet<String>) -> bool {
+    skills_dir_path().is_some()
+        && skill_dirs(installed_tools).iter().all(|dir| {
+            EMBEDDED_SKILLS.iter().all(|skill| {
+                fs::read_to_string(dir.join(skill.name).join("SKILL.md"))
+                    .is_ok_and(|text| text == skill.skill_md)
+            })
+        })
+}
+
+/// The directories `install_skills` writes for `installed_tools`.
+pub fn skill_dirs(installed_tools: &HashSet<String>) -> Vec<PathBuf> {
+    let mut dirs = vec![skills_dir_path(), agents_skills_dir()];
+    if installed_tools.contains("claude-code") {
+        dirs.push(claude_skills_dir());
+    }
+    if installed_tools.contains("cursor") {
+        dirs.push(cursor_skills_dir());
+    }
+    dirs.into_iter().flatten().collect()
 }
 
 /// Install all embedded skills to ~/.autter/skills/

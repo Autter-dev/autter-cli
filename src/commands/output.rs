@@ -80,6 +80,14 @@ pub enum ErrorKind {
     Network,
     /// The Autter API is refusing requests from this network for now.
     RateLimited,
+    /// `setup apply` without `--yes`: the person has not agreed yet.
+    ConsentRequired,
+    /// The Autter server does not have what this command needs.
+    ServerTooOld,
+    /// The named workspace is not one this account belongs to.
+    WorkspaceNotFound,
+    /// `setup apply`: a step failed; the document's `steps` say which.
+    StepFailed,
     /// Anything else that went wrong at runtime.
     Runtime,
 }
@@ -104,13 +112,19 @@ impl ErrorKind {
             ErrorKind::UnexpectedVerificationHost => "unexpected_verification_host",
             ErrorKind::Network => "network",
             ErrorKind::RateLimited => "rate_limited",
+            ErrorKind::ConsentRequired => "consent_required",
+            ErrorKind::ServerTooOld => "server_too_old",
+            ErrorKind::WorkspaceNotFound => "workspace_not_found",
+            ErrorKind::StepFailed => "step_failed",
             ErrorKind::Runtime => "runtime_error",
         }
     }
 
     pub fn exit_code(self) -> i32 {
         match self {
-            ErrorKind::Usage | ErrorKind::NotARepository => super::EXIT_USAGE_ERROR,
+            ErrorKind::Usage | ErrorKind::NotARepository | ErrorKind::ConsentRequired => {
+                super::EXIT_USAGE_ERROR
+            }
             ErrorKind::NothingCaptured => EXIT_NOTHING_CAPTURED,
             ErrorKind::CaptureBroken => EXIT_CAPTURE_BROKEN,
             ErrorKind::IntegrityFailed => EXIT_INTEGRITY_FAILED,
@@ -126,6 +140,9 @@ impl ErrorKind {
             | ErrorKind::UnexpectedVerificationHost
             | ErrorKind::Network
             | ErrorKind::RateLimited
+            | ErrorKind::ServerTooOld
+            | ErrorKind::WorkspaceNotFound
+            | ErrorKind::StepFailed
             | ErrorKind::Runtime => super::EXIT_RUNTIME_ERROR,
         }
     }

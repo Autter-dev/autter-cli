@@ -302,7 +302,7 @@ static ORG_TOKEN_CACHE: Lazy<Mutex<std::collections::HashMap<String, (String, i6
 /// Load the stored Personal Access Token (the refresh-token slot), if the user is
 /// logged in with a PAT. Only a PAT can mint tokens for other orgs; a device
 /// login is scoped to the one org it signed in to.
-fn load_stored_pat() -> Option<String> {
+pub(crate) fn load_stored_pat() -> Option<String> {
     let creds = CredentialStore::new().load().ok().flatten()?;
     if creds.is_refresh_token_expired() {
         return None;

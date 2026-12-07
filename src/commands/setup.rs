@@ -7,6 +7,10 @@
 //! * `setup begin` reports whether this machine is signed in and, when it is
 //!   not, starts one browser approval and prints its link.
 //! * `setup wait` polls for that approval for a bounded time.
+//! * `setup apply` ([`crate::commands::setup_apply`]) adds Autter to the
+//!   coding agents on this machine, after the person agreed (`--yes`).
+//! * `setup status` ([`crate::commands::setup_status`]) reports what is set
+//!   up here and what the workspace has connected.
 //!
 //! Rules every subcommand keeps:
 //!
@@ -33,10 +37,12 @@ use std::time::{Duration, Instant};
 
 /// The subcommands handled here. Anything else after `autter setup` is the
 /// `onboard` alias.
-pub const SUBCOMMANDS: &[&str] = &["begin", "wait"];
+pub const SUBCOMMANDS: &[&str] = &["begin", "wait", "apply", "status"];
 
-const DEFAULT_WAIT_SECS: u64 = 90;
+pub(crate) const DEFAULT_WAIT_SECS: u64 = 90;
 const MAX_WAIT_SECS: u64 = 600;
+/// The agent id sent when `setup begin` is run without `--agent`.
+const DEFAULT_AGENT: &str = "other";
 /// How long `setup begin` waits to learn which workspace owns the repository.
 const REPOSITORY_LOOKUP_SECS: u64 = 8;
 
@@ -65,6 +71,45 @@ pub(crate) mod next {
     pub const ASK_WORKSPACE_THEN_APPLY: &str = "This account has more than one workspace (see `workspace` and `workspaces`). Confirm which one to set up; `autter setup begin --json --switch-workspace` starts a new approval for another. Then ask: add Autter's capture hooks and MCP server to the coding agents on this machine?";
     pub const ASK_REPOSITORY_WORKSPACE: &str = "The repository in this directory belongs to another of this account's workspaces (see `repository_workspace`). Ask which workspace to set up; `autter setup begin --json --switch-workspace` starts a new approval for the other one.";
     pub const ASK_NEW_REQUEST: &str = "Start a new sign-in request?";
+
+    // setup apply
+    pub const ASK_CONSENT: &str = "Ask the person first: add Autter's capture hooks, skills and MCP server to the coding agents on this machine? Name the agents. Run the command with --yes only after they agree.";
+    pub const TELL_APPLIED: &str = "Relay each agent's `sign_in` hint from the `mcp` step: Autter's MCP server is registered, and it is signed in only once the person does that in the agent.";
+    pub const TELL_STEP_FAILED: &str = "A step failed (see `steps` and its notes). Nothing was undone. Fix what the notes name, then run the same command again; repeating it is safe.";
+    pub const TELL_SIGNED_OUT: &str = "This machine is not signed in to Autter.";
+
+    // setup status
+    pub const RUN_STATUS: &str = "autter setup status --json";
+    pub const RUN_STATUS_WAIT_GITHUB: &str =
+        "autter setup status --json --wait github --timeout 90";
+    pub const RUN_STATUS_WAIT_REPOSITORIES: &str =
+        "autter setup status --json --wait repositories --timeout 90";
+    pub const RUN_STATUS_WAIT_RUNTIME: &str =
+        "autter setup status --json --wait runtime --timeout 90";
+    pub const RUN_STATUS_WAIT_SLACK: &str = "autter setup status --json --wait slack --timeout 90";
+    pub const RUN_STATUS_WAIT_ISSUES: &str =
+        "autter setup status --json --wait issues --timeout 90";
+    pub const TELL_GITHUB: &str = "GitHub is not connected yet. The person installs the Autter GitHub App from the setup page: give them the `action_url` of the `github` connection.";
+    pub const TELL_NEEDS_ATTENTION: &str = "A connection needs attention (see `connections`). The person fixes it from its `action_url`.";
+    pub const TELL_REMOTE_UNAVAILABLE: &str = "This Autter server does not report what the workspace has connected, so only this machine's part is shown. The person can check the rest in the dashboard.";
+    pub const ASK_APPLY_MISSING: &str = "Some coding agents on this machine do not have Autter's MCP server yet (see `mcp.agents`). Add it to them?";
+    pub const OFFER: &[&str] = &[
+        "Check this repository against your team's review rules",
+        "Set up Runtime error capture",
+    ];
+
+    // org, connect
+    pub const RUN_SWITCH_WORKSPACE: &str = "autter setup begin --json --switch-workspace";
+    pub const RUN_ORG_LIST: &str = "autter org list --json";
+    pub const RUN_CONNECT_LIST: &str = "autter connect list --json";
+    pub const TELL_SWITCH_NEEDS_APPROVAL: &str = "Changing workspace needs a new approval in the browser: the person picks the workspace on the approval page. Nothing was changed.";
+    pub const TELL_SWITCHED_UNTIL_REFRESH: &str = "This machine now uses that workspace. It is signed in with a personal access token, so the choice lasts until the access token is renewed (about an hour); a new browser approval makes it last.";
+    pub const TELL_WORKSPACE_NOT_FOUND: &str =
+        "That workspace is not one this account belongs to. Nothing was changed.";
+    pub const TELL_OPEN_ACTION_URL: &str = "Give the person the link in `action_url`. It is Autter's setup page, where they are signed in and finish this connection themselves.";
+    pub const TELL_NO_ACTION_URL: &str =
+        "This account's role cannot change that connection. A workspace admin has to.";
+    pub const TELL_SERVER_TOO_OLD: &str = "This Autter server does not report connections to the CLI. The person can manage them in the dashboard.";
 }
 
 /// What the agent does after an answer. Every field is a `&'static str`, so
@@ -83,21 +128,21 @@ pub(crate) struct Next {
 }
 
 impl Next {
-    fn run(command: &'static str) -> Self {
+    pub(crate) fn run(command: &'static str) -> Self {
         Self {
             run: Some(command),
             ..Self::default()
         }
     }
 
-    fn tell(text: &'static str) -> Self {
+    pub(crate) fn tell(text: &'static str) -> Self {
         Self {
             tell_user: Some(text),
             ..Self::default()
         }
     }
 
-    fn and_run(mut self, command: &'static str) -> Self {
+    pub(crate) fn and_run(mut self, command: &'static str) -> Self {
         self.run = Some(command);
         self
     }
@@ -163,7 +208,7 @@ pub(crate) struct SignedIn {
 }
 
 impl SignedIn {
-    fn from_identity(identity: &TokenIdentity, web_url: &str) -> Self {
+    pub(crate) fn from_identity(identity: &TokenIdentity, web_url: &str) -> Self {
         let text = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
         let workspace = identity.active_org().map(|org| Workspace {
             id: text(&org.org_id),
@@ -240,7 +285,7 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    fn new(kind: ErrorKind, message: impl Into<String>, next: Next) -> Self {
+    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>, next: Next) -> Self {
         Self {
             kind,
             message: message.into(),
@@ -248,11 +293,11 @@ impl Failure {
         }
     }
 
-    fn runtime(message: impl Into<String>) -> Self {
+    pub(crate) fn runtime(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Runtime, message, Next::default())
     }
 
-    fn usage(message: impl Into<String>) -> Self {
+    pub(crate) fn usage(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Usage, message, Next::default())
     }
 }
@@ -357,6 +402,8 @@ pub fn handle_setup(args: &[String]) {
     match subcommand {
         "begin" => run_begin(&rest),
         "wait" => run_wait(&rest),
+        "apply" => crate::commands::setup_apply::run(&rest),
+        "status" => crate::commands::setup_status::run(&rest),
         _ => unreachable!("agent_subcommand only returns SUBCOMMANDS"),
     }
 }
@@ -498,7 +545,7 @@ fn parse_agent(value: Option<&str>) -> Result<String, Failure> {
 }
 
 /// `--timeout <seconds>`: a whole number, capped at [`MAX_WAIT_SECS`].
-fn parse_timeout(value: Option<&str>) -> Result<u64, Failure> {
+pub(crate) fn parse_timeout(value: Option<&str>) -> Result<u64, Failure> {
     value
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(|seconds| seconds.min(MAX_WAIT_SECS))
@@ -510,7 +557,7 @@ fn parse_timeout(value: Option<&str>) -> Result<u64, Failure> {
 }
 
 /// Unwrap a result or exit with its failure document.
-fn finish<T>(command: &'static str, result: Result<T, Failure>) -> T {
+pub(crate) fn finish<T>(command: &'static str, result: Result<T, Failure>) -> T {
     match result {
         Ok(value) => value,
         Err(failure) => {
@@ -631,7 +678,17 @@ pub(crate) fn begin(
                 // What `autter login` has always sent: no purpose.
                 Flow::Login => None,
             },
-            agent: options.agent.clone(),
+            // A setup with no `--agent` is still an agent's setup: say so,
+            // so the server can tell it from a person's `autter login`.
+            agent: match flow {
+                Flow::Setup => Some(
+                    options
+                        .agent
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_AGENT.to_string()),
+                ),
+                Flow::Login => options.agent.clone(),
+            },
         })
         .map_err(|error| device_code_failure(flow, error))?;
 
@@ -868,7 +925,7 @@ fn signed_in_answer(
 }
 
 /// An access token for the stored login, refreshed when it is stale.
-fn live_access_token(flow: Flow) -> Result<Option<String>, Failure> {
+pub(crate) fn live_access_token(flow: Flow) -> Result<Option<String>, Failure> {
     let stored = CredentialStore::new().load().map_err(Failure::runtime)?;
     let Some(creds) = stored else {
         return Ok(None);
@@ -938,7 +995,7 @@ fn repository_workspace(
 }
 
 /// Whether two URLs share scheme, host and port.
-fn same_origin(a: &str, b: &str) -> bool {
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
     let (Ok(a), Ok(b)) = (url::Url::parse(a), url::Url::parse(b)) else {
         return false;
     };

@@ -90,6 +90,42 @@ impl McpAgent {
         }
     }
 
+    /// The id the setup commands and Autter's server use: `claude-code` where
+    /// [`Self::id`] says `claude`. `--agent` takes either.
+    pub fn setup_id(self) -> &'static str {
+        match self {
+            McpAgent::ClaudeCode => "claude-code",
+            other => other.id(),
+        }
+    }
+
+    /// Whether an MCP client that registered itself with Autter under
+    /// `client` is this agent. Letters and digits only, case ignored; a
+    /// longer name that starts with one of the agent's (a version, a host
+    /// name) still matches when the agent's name is long enough to be
+    /// unmistakable.
+    pub fn matches_client_name(self, client: &str) -> bool {
+        let client: String = client
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        let names: &[&str] = match self {
+            McpAgent::ClaudeCode => &["claudecode"],
+            McpAgent::Codex => &["codex", "codexcli", "openaicodex", "codexmcpclient"],
+            McpAgent::Cursor => &["cursor"],
+            McpAgent::VsCode => &["vscode", "visualstudiocode", "code"],
+            McpAgent::Gemini => &["gemini", "geminicli"],
+            McpAgent::OpenCode => &["opencode"],
+            McpAgent::Windsurf => &["windsurf"],
+            McpAgent::Copilot => &["copilotcli", "githubcopilotcli", "githubcopilot", "copilot"],
+            McpAgent::Zed => &["zed", "zededitor"],
+        };
+        names
+            .iter()
+            .any(|name| client == *name || (name.len() >= 6 && client.starts_with(name)))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             McpAgent::ClaudeCode => "Claude Code",
@@ -1243,6 +1279,57 @@ pub fn status_all(agents: &[McpAgent], url: &str, env: &McpEnv) -> Vec<AgentStat
         .collect()
 }
 
+/// When this CLI last wrote each agent's `autter` entry, by agent id, as Unix
+/// seconds: `~/.autter/internal/mcp-registrations.json`. `setup status` reads
+/// it to tell a sign-in that happened after the entry was written from an
+/// older one. Holds no URL and no secret.
+fn registrations_path() -> Option<PathBuf> {
+    crate::config::internal_dir_path().map(|dir| dir.join("mcp-registrations.json"))
+}
+
+fn read_registrations() -> std::collections::BTreeMap<String, i64> {
+    registrations_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Remember what `reports` changed: an agent just connected gets `now`, an
+/// agent just disconnected is forgotten. Best-effort; a failure only means
+/// `setup status` falls back to "used at all".
+pub fn record_registrations(reports: &[AgentReport], now: i64) {
+    let mut known = read_registrations();
+    let before = known.clone();
+    for report in reports {
+        match report.status {
+            Status::Connected => {
+                known.insert(report.agent.to_string(), now);
+            }
+            Status::Disconnected => {
+                known.remove(report.agent);
+            }
+            _ => {}
+        }
+    }
+    if known == before {
+        return;
+    }
+    let Some(path) = registrations_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&known) {
+        let _ = write_atomic(&path, text.as_bytes());
+    }
+}
+
+/// When this CLI wrote `agent`'s entry, if it did.
+pub fn registered_at(agent: McpAgent) -> Option<i64> {
+    read_registrations().get(agent.id()).copied()
+}
+
 /// `<api base>/mcp`: the MCP server lives on the same host as the API the CLI calls.
 pub fn mcp_url(api_base: &str) -> Result<String, AutterError> {
     let url = format!("{}/mcp", api_base.trim().trim_end_matches('/'));
@@ -1331,6 +1418,33 @@ mod tests {
         for agent in McpAgent::ALL {
             assert_eq!(McpAgent::parse(agent.id()), Some(agent));
         }
+    }
+
+    #[test]
+    fn setup_ids_and_client_names() {
+        assert_eq!(McpAgent::ClaudeCode.setup_id(), "claude-code");
+        assert_eq!(McpAgent::Cursor.setup_id(), "cursor");
+        for agent in McpAgent::ALL {
+            assert_eq!(McpAgent::parse(agent.setup_id()), Some(agent));
+            assert_eq!(McpAgent::parse(agent.id()), Some(agent));
+        }
+        let who = |client: &str| -> Vec<McpAgent> {
+            McpAgent::ALL
+                .into_iter()
+                .filter(|agent| agent.matches_client_name(client))
+                .collect()
+        };
+        assert_eq!(who("Claude Code"), vec![McpAgent::ClaudeCode]);
+        assert_eq!(who("claude-code (ada-laptop)"), vec![McpAgent::ClaudeCode]);
+        assert_eq!(who("CURSOR"), vec![McpAgent::Cursor]);
+        assert_eq!(who("Visual Studio Code"), vec![McpAgent::VsCode]);
+        assert_eq!(who("Codex"), vec![McpAgent::Codex]);
+        assert_eq!(who("Gemini CLI"), vec![McpAgent::Gemini]);
+        assert_eq!(who("Zed"), vec![McpAgent::Zed]);
+        // Claude's desktop app and a stranger are nobody's.
+        assert!(who("Claude").is_empty());
+        assert!(who("Zedboard").is_empty());
+        assert!(who("My Script").is_empty());
     }
 
     #[test]

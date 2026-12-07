@@ -607,6 +607,19 @@ fn run_with_options(options: InstallOptions) -> Result<InstallOutcome, AutterErr
         }
     }
 
+    let params = prepare_install(&options)?;
+
+    // Run async operations with smol and convert result
+    let statuses = smol::block_on(async_run_install(&params, &options))?;
+    finish_install(&options, &statuses);
+
+    outcome.statuses = to_hashmap(statuses);
+    Ok(outcome)
+}
+
+/// What every install run does before it touches an agent: git's notes refs,
+/// the telemetry handle, and the binary path the hooks will call.
+fn prepare_install(options: &InstallOptions) -> Result<HookInstallerParams, AutterError> {
     // Always align Git notes refs with Autter's authorship namespace — even when
     // --system wasn't passed — so attribution works without notes warnings.
     configure_authorship_notes_refs(options.dry_run);
@@ -621,48 +634,200 @@ fn run_with_options(options: InstallOptions) -> Result<InstallOutcome, AutterErr
     // stable installed binary when running from a cargo build directory.
     let binary_path = resolve_hook_binary_path()?;
     persist_install_config(&binary_path, options.dry_run)?;
-    let params = HookInstallerParams { binary_path };
+    Ok(HookInstallerParams { binary_path })
+}
 
-    // Run async operations with smol and convert result
-    let statuses = smol::block_on(async_run_install(&params, &options))?;
-
+/// What every install run does after the agents: legacy cleanup and the
+/// record that hooks match this CLI version.
+fn finish_install(options: &InstallOptions, statuses: &HashMap<String, InstallStatus>) {
+    if options.dry_run {
+        return;
+    }
     // Clean up legacy envelope logs directory and related artifacts.
     // These are no longer used — all telemetry now routes through the daemon.
-    if !options.dry_run {
-        cleanup_legacy_envelope_logs();
-        // Hooks now match this CLI version, so the first command after this
-        // one doesn't start a refresh. A full run (every agent) also clears
-        // earlier refresh failures; a run limited to some agents keeps the
-        // failures of the others.
-        let failed_ids: HashSet<&str> = statuses
-            .iter()
-            .filter(|(_, status)| **status == InstallStatus::Failed)
-            .map(|(id, _)| id.as_str())
-            .collect();
-        let mut failed: Vec<crate::mdm::hook_refresh::RefreshFailure> = get_all_installers()
-            .iter()
-            .filter(|i| failed_ids.contains(i.id()))
-            .map(|i| crate::mdm::hook_refresh::RefreshFailure {
-                id: i.id().to_string(),
-                name: i.name().to_string(),
-                error: "`autter install-hooks` could not update its hooks".to_string(),
-            })
-            .collect();
-        if let Some(only) = &options.only
-            && let Some(previous) = crate::mdm::hook_refresh::read_state()
-        {
-            failed.extend(
-                previous
-                    .failed
-                    .into_iter()
-                    .filter(|f| !only.contains(&f.id) && !failed_ids.contains(f.id.as_str())),
-            );
+    cleanup_legacy_envelope_logs();
+    // Hooks now match this CLI version, so the first command after this
+    // one doesn't start a refresh. A full run (every agent) also clears
+    // earlier refresh failures; a run limited to some agents keeps the
+    // failures of the others.
+    let failed_ids: HashSet<&str> = statuses
+        .iter()
+        .filter(|(_, status)| **status == InstallStatus::Failed)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut failed: Vec<crate::mdm::hook_refresh::RefreshFailure> = get_all_installers()
+        .iter()
+        .filter(|i| failed_ids.contains(i.id()))
+        .map(|i| crate::mdm::hook_refresh::RefreshFailure {
+            id: i.id().to_string(),
+            name: i.name().to_string(),
+            error: "`autter install-hooks` could not update its hooks".to_string(),
+        })
+        .collect();
+    if let Some(only) = &options.only
+        && let Some(previous) = crate::mdm::hook_refresh::read_state()
+    {
+        failed.extend(
+            previous
+                .failed
+                .into_iter()
+                .filter(|f| !only.contains(&f.id) && !failed_ids.contains(f.id.as_str())),
+        );
+    }
+    crate::mdm::hook_refresh::record_refresh(failed);
+}
+
+/// What [`install_quietly`] did for one agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuietStatus {
+    /// Hooks (or the agent's extension) were written or updated.
+    Installed,
+    /// Already up to date.
+    Unchanged,
+    /// The agent is not on this machine.
+    NotInstalled,
+    Failed,
+}
+
+/// One agent's result from [`install_quietly`].
+#[derive(Debug, Clone)]
+pub(crate) struct QuietAgent {
+    pub id: String,
+    pub name: String,
+    pub status: QuietStatus,
+    /// The files autter manages for this agent that exist now.
+    pub files: Vec<PathBuf>,
+    pub notes: Vec<String>,
+}
+
+/// What [`install_quietly`] did.
+#[derive(Debug, Default)]
+pub(crate) struct QuietOutcome {
+    pub agents: Vec<QuietAgent>,
+    /// The global git trace2 settings: `Some(Ok(changed))`, `Some(Err(why))`,
+    /// or `None` when they were not asked for or a test harness owns them.
+    pub git_capture: Option<Result<bool, String>>,
+}
+
+/// Install hooks the way `autter install-hooks` does, printing nothing on
+/// stdout: for `autter setup apply`, whose stdout is one JSON document.
+///
+/// `only` limits the run to those installer ids (each is then reported, also
+/// when its agent is not installed); `None` is every detected agent.
+/// `git_capture` also writes git's global trace2 settings; the background
+/// service is the caller's to start. Agent extras that drive an editor's own
+/// CLI (extensions) are left out inside a test harness.
+pub(crate) fn install_quietly(
+    only: Option<&HashSet<String>>,
+    git_capture: bool,
+) -> Result<QuietOutcome, AutterError> {
+    let options = InstallOptions {
+        only: only.cloned(),
+        ..InstallOptions::default()
+    };
+    let mut outcome = QuietOutcome::default();
+    if git_capture && !in_test_harness() {
+        outcome.git_capture = Some(configure_daemon_trace2(false).map_err(|e| e.to_string()));
+    }
+    let params = prepare_install(&options)?;
+
+    let mut statuses: HashMap<String, InstallStatus> = HashMap::new();
+    let mut detailed: Vec<(String, InstallResult)> = Vec::new();
+    for installer in get_all_installers() {
+        let id = installer.id();
+        let name = installer.name();
+        if !should_include_installer(id, &options) {
+            continue;
         }
-        crate::mdm::hook_refresh::record_refresh(failed);
+        let mut agent = QuietAgent {
+            id: id.to_string(),
+            name: name.to_string(),
+            status: QuietStatus::Unchanged,
+            files: Vec::new(),
+            notes: Vec::new(),
+        };
+        match installer.check_hooks(&params) {
+            Ok(check) if !check.tool_installed => {
+                statuses.insert(id.to_string(), InstallStatus::NotFound);
+                detailed.push((id.to_string(), InstallResult::not_found()));
+                if options.only.is_some() {
+                    agent.status = QuietStatus::NotInstalled;
+                    outcome.agents.push(agent);
+                }
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                statuses.insert(id.to_string(), InstallStatus::NotFound);
+                detailed.push((id.to_string(), InstallResult::failed(error.to_string())));
+                agent.status = QuietStatus::Failed;
+                agent.notes.push(error.to_string());
+                outcome.agents.push(agent);
+                continue;
+            }
+        }
+
+        let mut result = InstallResult::already_installed();
+        if installer.uses_config_hooks() {
+            match installer.install_hooks(&params, false) {
+                Ok(Some(_)) => {
+                    agent.status = QuietStatus::Installed;
+                    result = InstallResult::installed();
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let error = error.to_string();
+                    agent.status = QuietStatus::Failed;
+                    agent.notes.push(error.clone());
+                    agent
+                        .notes
+                        .push(hook_error_fix(name, id, &error).trim().to_string());
+                    result = InstallResult::failed(error);
+                }
+            }
+        }
+        if !in_test_harness() {
+            match installer.install_extras(&params, false) {
+                Ok(extras) => {
+                    for extra in extras {
+                        if extra.changed && agent.status == QuietStatus::Unchanged {
+                            agent.status = QuietStatus::Installed;
+                            result = InstallResult::installed();
+                        }
+                        if extra.message.contains("Unable")
+                            || extra.message.contains("manually")
+                            || extra.message.contains("Failed")
+                        {
+                            result.warnings.push(extra.message.clone());
+                            agent.notes.push(extra.message);
+                        }
+                    }
+                }
+                Err(error) => {
+                    let message = format!("Extras install error: {error}");
+                    result.warnings.push(message.clone());
+                    agent.notes.push(message);
+                }
+            }
+        }
+        agent.files = installer
+            .managed_files()
+            .into_iter()
+            .filter(|file| file.exists())
+            .collect();
+        statuses.insert(id.to_string(), result.status);
+        detailed.push((id.to_string(), result));
+        outcome.agents.push(agent);
     }
 
-    outcome.statuses = to_hashmap(statuses);
+    finish_install(&options, &statuses);
+    emit_install_hooks_metrics(&detailed);
     Ok(outcome)
+}
+
+/// (Re)start the background service: the last step of `autter setup apply`.
+pub(crate) fn start_background_service() -> Result<(), String> {
+    ensure_daemon(false)
 }
 
 /// Flags accepted by `autter uninstall`.
@@ -1651,10 +1816,9 @@ async fn async_run_uninstall(
 /// All telemetry now flows through the daemon control socket, so the per-PID
 /// log file system under `~/.autter/internal/logs/` is no longer needed.
 fn cleanup_legacy_envelope_logs() {
-    let Some(home) = dirs::home_dir() else {
+    let Some(internal) = config::internal_dir_path() else {
         return;
     };
-    let internal = home.join(".autter").join("internal");
 
     // Remove the entire logs directory
     let logs_dir = internal.join("logs");

@@ -856,6 +856,38 @@ fn setup_commands_print_one_valid_document_when_they_fail() {
             2,
             "usage_error",
         ),
+        // Asked before anything else: the person has not agreed.
+        (
+            "setup_apply",
+            &["setup", "apply", "--json"][..],
+            2,
+            "consent_required",
+        ),
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--yes"][..],
+            1,
+            "not_signed_in",
+        ),
+        (
+            "setup_status",
+            &["setup", "status", "--json", "--wait", "everything"][..],
+            2,
+            "usage_error",
+        ),
+        ("org", &["org", "list", "--json"][..], 1, "not_signed_in"),
+        (
+            "connect_list",
+            &["connect", "list", "--json"][..],
+            1,
+            "not_signed_in",
+        ),
+        (
+            "connect",
+            &["connect", "nothing", "--json"][..],
+            2,
+            "usage_error",
+        ),
     ] {
         let result = run(&repo, args, &nowhere);
         let what = args.join(" ");

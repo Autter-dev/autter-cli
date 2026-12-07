@@ -140,6 +140,7 @@ mod secrets_benchmark;
 mod service_down_attribution;
 mod session_event_repo_url;
 mod setup_agent_flow;
+mod setup_apply_status;
 mod sessions_backwards_compat;
 mod sessions_cutover;
 mod setup_clarity;

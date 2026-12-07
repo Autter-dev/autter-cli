@@ -1,0 +1,83 @@
+---
+source: tests/integration/setup_apply_status.rs
+expression: shape_text(&answer)
+---
+{
+  "account": {
+    "email": "string",
+    "name": "string"
+  },
+  "api": {
+    "base": "string",
+    "default": "boolean"
+  },
+  "cli": {
+    "hooks": [
+      {
+        "agent": "string",
+        "name": "string",
+        "status": "string"
+      }
+    ],
+    "mode": "string",
+    "version": "string"
+  },
+  "command": "string",
+  "complete": "boolean",
+  "connections": [
+    {
+      "action_url": "string",
+      "detail": {
+        "accounts": [
+          "string"
+        ],
+        "pending_selection": "boolean"
+      },
+      "id": "string",
+      "required": "boolean",
+      "state": "string",
+      "who": "string"
+    }
+  ],
+  "mcp": {
+    "agents": [
+      {
+        "agent": "string",
+        "auth": "null",
+        "installed": "boolean",
+        "last_used_at": "null",
+        "manual": "boolean",
+        "name": "string",
+        "registered": "boolean",
+        "sign_in": "string",
+        "url_matches": "boolean",
+        "verified": "boolean"
+      }
+    ],
+    "url": "string"
+  },
+  "next": {
+    "ask_user": "string",
+    "run": "string",
+    "tell_user": "string"
+  },
+  "pending": [
+    {
+      "id": "string",
+      "what": "string",
+      "who": "string"
+    }
+  ],
+  "remote": "string",
+  "schema_version": "integer",
+  "signed_in": "boolean",
+  "state": "string",
+  "workspace": {
+    "id": "string",
+    "name": "string",
+    "role": "string",
+    "slug": "string",
+    "url": "string"
+  },
+  "workspaces_total": "integer"
+}

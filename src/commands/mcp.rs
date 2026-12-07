@@ -325,6 +325,9 @@ fn run(options: &Options) -> Result<(), AutterError> {
         },
         &mut runner,
     );
+    if !options.dry_run {
+        mcp_servers::record_registrations(&reports, chrono::Utc::now().timestamp());
+    }
     let document = ChangeDocument {
         command: options.subcommand.command(),
         url: &url,
