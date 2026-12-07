@@ -28,7 +28,10 @@ If the Autter MCP server is connected, call its `get_context` tool instead (and 
 `get_repo_memory` and `search_context` tools in place of `autter memory`); the CLI
 covers the same ground for agents without it. If the person wants their agents
 connected, `autter mcp connect` adds the server to Claude Code, Codex, Cursor, VS
-Code, Gemini CLI and OpenCode.
+Code, Gemini CLI, OpenCode, Copilot CLI and Zed. If Autter is not set up on this
+machine at all (not signed in, no hooks), `autter setup begin --json` starts the
+full setup; follow the `next` object in each answer, and ask the person before
+running `autter setup apply --yes`.
 
 ## Commands
 

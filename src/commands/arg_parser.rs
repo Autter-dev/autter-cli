@@ -872,7 +872,7 @@ autter setup [options]
 autter setup begin [--json] [--agent <id>] [--switch-workspace]
 autter setup wait [--json] [--timeout <seconds>]
 autter setup apply --yes [--json] [--agents <a,b>] [--no-hooks] [--no-mcp]
-                   [--no-skills] [--force]
+                   [--no-skills] [--force] [--telemetry | --no-telemetry]
 autter setup status [--json] [--wait <connection>] [--timeout <seconds>]
 
   With no subcommand, `autter setup` is `autter onboard` and takes its
@@ -903,19 +903,25 @@ autter setup status [--json] [--wait <connection>] [--timeout <seconds>]
                                  nothing changes (`consent_required`, exit 2).
             --agents <a,b>       Only these agents (claude-code, codex, cursor,
                                  vscode, gemini, opencode, windsurf, copilot,
-                                 zed). Default: every agent found.
+                                 zed, or another agent `autter install-hooks`
+                                 knows, for its hooks). Default: every agent
+                                 found.
             --no-hooks           Leave capture hooks and git settings alone.
             --no-mcp             Leave the agents' MCP configuration alone.
             --no-skills          Leave the skills alone.
             --force              Replace an `autter` MCP entry that points at
                                  another URL.
-          Exits 1 (`step_failed`) when a step failed. Telemetry consent is
-          not touched.
+            --telemetry, --no-telemetry
+                                 Turn anonymous telemetry on or off. Without
+                                 either, your telemetry choice is not touched.
+          Exits 1 (`step_failed`) when a step failed.
   status  Report what is set up on this machine (sign-in, mode, hooks, MCP
           entries) and what the workspace has connected (GitHub,
           repositories, runtime, Slack, issues). Reads only.
             --wait <connection>  Read again every 5 seconds until that
-                                 connection is connected, or time runs out.
+                                 connection (github, repositories, runtime,
+                                 slack or issues) is connected, or time runs
+                                 out.
             --timeout <seconds>  For --wait (default 90, at most 600).
 
   No command prints the device code or a token. The pending request is kept
@@ -951,8 +957,9 @@ autter connect <connection> [--no-browser] [--json]
                 in your browser when run at a terminal.
                   --no-browser   Only print the link.
 
-  Reads only. A connection is made in the browser, never from the command
-  line, and no command here takes a token or a key.",
+  Changes nothing on this machine or in the workspace. A connection is made
+  in the browser, never from the command line, and no command here takes a
+  token or a key.",
     },
     HelpEntry {
         name: "login",
@@ -964,11 +971,11 @@ autter login [--no-browser] [--json [--timeout <seconds>]] [--token <token>]
   Sign in to Autter. Opens a browser, shows a one-time code, and waits
   until you approve the device. No token paste is required.
 
-  --no-browser      Print the link and never open a browser from here.
+  --no-browser      Print the link and never open a browser.
   --json            Sign in in two calls, one JSON document each: the first
-                    prints the approval link and exits, the same command run
+                    prints the approval link and exits; the same command run
                     again waits (--timeout, default 90, at most 600 seconds)
-                    and signs in once the request is approved.
+                    and signs in once you approve.
   --token <token>   Non-interactive fallback: complete sign-in with a
                     personal access token (autter_pat_...) from\n                    Settings > Keys and tokens. Runtime keys (autter_rt_,\n                    autter_rtc_, autter_rtu_) are for telemetry, not login.",
     },
@@ -1278,7 +1285,9 @@ autter mcp status [--agent <name>]... [--json]
               making them.
   --force     connect: replace an `autter` entry that points at another URL.
   --json      One document: schema_version, command (\"mcp connect\", ...),
-              url and one entry per agent with its status and sign_in hint.
+              url and one entry per agent with a sign_in hint. connect and
+              disconnect give each agent a status; status gives installed,
+              registered, url_matches and auth.
 
   Agents that are not installed are skipped. Every file is backed up next to
   itself (<file>.autter-backup-<time>) before it is changed; a file that does

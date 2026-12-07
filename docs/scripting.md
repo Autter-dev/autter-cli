@@ -39,8 +39,9 @@ the subcommand (`autter --json stats` and `autter stats --json` are the same).
 The JSON Schema for every document is in
 [`docs/schemas/autter-cli.schema.json`](schemas/autter-cli.schema.json), one
 entry under `$defs` per command (`stats`, `stats_range`, `status`, `log`,
-`show`, `blame`, `diff`, `whoami`, `doctor`, `sync_status`, and `error_only`
-for a command that failed before producing anything). The codes `error.code`
+`show`, `blame`, `diff`, `whoami`, `doctor`, `sync_status`, the setup
+commands below, and `error_only` for a command that failed before producing
+anything). The codes `error.code`
 can take are listed in the schema's `error` entry and below.
 
 ### Error codes
@@ -55,6 +56,16 @@ can take are listed in the schema's `error` entry and below.
 | `not_signed_in` | 1 | `whoami` on a machine that is not signed in |
 | `sync_unhealthy` | 1 | `sync status` found an upload problem |
 | `check_failed` | 1 | `doctor` found a failed check |
+| `approval_denied` | 1 | `setup wait`, `login --json`: the sign-in request was denied in the browser |
+| `approval_expired` | 1 | `setup wait`, `login --json`: the sign-in request expired before it was approved |
+| `no_pending_request` | 1 | `setup wait`: no sign-in request is open on this machine |
+| `unexpected_verification_host` | 1 | `setup begin`, `login --json`: the server's sign-in link is not on Autter's web app, so it was not printed |
+| `network` | 1 | The setup commands, `org`, `connect`: Autter's API could not be reached |
+| `rate_limited` | 1 | The setup commands, `connect`: Autter's API is refusing requests from this network for now |
+| `consent_required` | 2 | `setup apply` without `--yes`: nothing was changed |
+| `step_failed` | 1 | `setup apply`: a step failed; `steps` says which |
+| `server_too_old` | 1 | `connect`: the Autter server does not report what the workspace has connected |
+| `workspace_not_found` | 1 | `org use`, `connect`: the workspace is not one this account belongs to |
 | `runtime_error` | 1 | Anything else that went wrong (a file `blame` cannot find, a repository with no commits, a `-C` path that does not exist) |
 | `nothing_captured` | 3 | `--strict`: lines were added and autter has no record of them |
 | `capture_broken` | 4 | `--strict`: capture is broken (`doctor`) |
@@ -144,6 +155,52 @@ authorship note.
   "capture": { "status": "captured", "note_present": true },
   "record": { "status": "recorded" }
 }
+```
+
+## Setup commands for coding agents
+
+These commands let a coding agent (or a script) install, sign in and connect
+Autter without a prompt. With `--json` each prints one document that has
+`schema_version`, `command`, a `state` and a `next` object. None reads stdin,
+and none waits longer than its `--timeout` (default 90 seconds, at most 600).
+`setup` never opens a browser. No document carries the device code or a token.
+
+| Command | What it does | `state` on success |
+|---|---|---|
+| `autter setup begin --json [--agent <id>] [--switch-workspace]` | Says who is signed in. When nobody is, starts one browser approval and prints its link in `approval.url`; a request that is still open is shown again | `signed_in`, `approval_required` |
+| `autter setup wait --json [--timeout <s>]` | Waits for that approval and signs the machine in | `signed_in`, `approval_pending` (time ran out, the request is still open) |
+| `autter setup apply --json --yes [--agents <a,b>] [--no-hooks] [--no-mcp] [--no-skills] [--force]` | Connected mode, capture hooks, skills, the `autter` MCP entry, a restart of the background service. One entry in `steps` per step, each `done`, `unchanged`, `skipped` or `failed` | `applied` |
+| `autter setup status --json [--wait <connection>] [--timeout <s>]` | What is set up on this machine and what the workspace has connected (`github`, `repositories`, `runtime`, `slack`, `issues`), with a `pending` list and `complete` | `signed_out`, `pending`, `complete` |
+| `autter login --json [--no-browser] [--timeout <s>]` | Sign-in alone, in two calls: the first prints the approval link, the same command run again waits | `approval_required`, `approval_pending`, `signed_in` |
+| `autter org list --json`, `autter org use <slug> --json` | The account's workspaces and the one this machine uses | `listed`; `current`, `switched`, `switch_requires_approval` |
+| `autter connect list --json`, `autter connect <connection> [--no-browser] --json` | The workspace's connections; the link (`action_url`) where a person finishes one | `listed`; `connected`, `action_required`, `no_action_url` |
+| `autter mcp connect\|disconnect\|status [--agent <name>]... --json` | Adds, removes or reads the `autter` MCP entry per agent | no `state`; each entry in `agents` has its own `status` |
+
+`next` holds up to four fields: `tell_user` (say this to the person),
+`ask_user` (ask this and wait for the answer), `run` (the command to run
+next) and `offer` (things to suggest once setup is done). Their text is fixed
+in the CLI; it is never built from a name the server or a repository supplied.
+
+When one of these commands fails, the document keeps its fields, gains an
+`error` object, and `state` is the error's code. `setup apply` without `--yes`
+changes nothing and exits 2 (`consent_required`); it exits 1 (`step_failed`)
+when a step failed, and running it again is safe. `setup status` exits 0 once
+it has reported, also when the machine is signed out or the server has no
+setup status (`"remote": "unavailable"`, this machine's part only); it exits 1
+when the workspace's part could not be read, with this machine's part kept
+next to the error. `mcp connect` exits 0
+when an agent is `needs_attention` (an `autter` entry points at another URL
+and was left alone; `--force` replaces it) or `manual` (Windsurf: the entry is
+printed to add by hand), and 1 when an agent's status is `failed`.
+
+A typical run:
+
+```bash
+curl -fsSL https://api.autter.dev/install.sh | bash -s -- --install-only
+autter setup begin --json --agent claude-code   # show approval.url to the person
+autter setup wait --json --timeout 90           # repeat while state is approval_pending
+autter setup apply --json --yes                 # only after the person agreed
+autter setup status --json --wait github --timeout 90
 ```
 
 ## Exit codes
