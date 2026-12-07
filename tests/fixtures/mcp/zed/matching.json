@@ -1,0 +1,7 @@
+{
+  "context_servers": {
+    "autter": {
+      "url": "https://api.autter.dev/mcp"
+    }
+  }
+}

@@ -553,3 +553,176 @@ fn windows_install_script_removes_the_npm_marker_after_installing() {
         "the marker goes once this installer owns the binary"
     );
 }
+
+/// A stand-in for autter.exe, built with the toolchain that runs the tests:
+/// it answers `--version`, appends every other invocation to the file named
+/// by `FAKE_AUTTER_CALLS`, and fails `exchange-nonce` when
+/// `FAKE_EXCHANGE_FAILS=1`. None when `rustc` is not on PATH.
+fn fake_autter_exe(dir: &std::path::Path) -> Option<PathBuf> {
+    let source = dir.join("fake_autter.rs");
+    fs::write(
+        &source,
+        r#"use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().map(String::as_str);
+    if first == Some("--version") {
+        println!("9.9.9");
+        return;
+    }
+    if let Ok(log) = std::env::var("FAKE_AUTTER_CALLS") {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+            let _ = writeln!(file, "{}", args.join(" "));
+        }
+    }
+    if first == Some("exchange-nonce") && std::env::var("FAKE_EXCHANGE_FAILS").as_deref() == Ok("1") {
+        std::process::exit(1);
+    }
+}
+"#,
+    )
+    .expect("write the stand-in's source");
+    let exe = dir.join("fake-autter.exe");
+    let built = Command::new("rustc")
+        .arg("--edition=2021")
+        .arg("-o")
+        .arg(&exe)
+        .arg(&source)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    (built.success() && exe.is_file()).then_some(exe)
+}
+
+/// Run install.ps1 with the stand-in binary in a temporary home, with an
+/// install token in the environment whose exchange fails (so a normal install
+/// goes on to `login`, then `onboard`). Returns the result and the
+/// sign-in/onboarding commands the installer ran. None when the stand-in
+/// could not be built.
+fn install_stand_in(envs: &[(&str, &str)]) -> Option<(CommandResult, Vec<String>)> {
+    let home = tempfile::tempdir().expect("temporary home");
+    let tools = tempfile::tempdir().expect("temporary tools dir");
+    let binary = fake_autter_exe(tools.path())?;
+    let calls_log = tools.path().join("calls.log");
+    let home_text = home.path().to_string_lossy().to_string();
+    let (home_drive, home_path) = if home_text.len() >= 2 && home_text.as_bytes()[1] == b':' {
+        (home_text[..2].to_string(), home_text[2..].to_string())
+    } else {
+        (String::new(), home_text.clone())
+    };
+    let mut command = Command::new("powershell");
+    command
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-ExecutionPolicy")
+        .arg("Bypass")
+        .arg("-File")
+        .arg(install_script_path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .env("AUTTER_LOCAL_BINARY", &binary)
+        .env("AUTTER_SKIP_PATH_UPDATE", "1")
+        .env("AUTTER_NO_INSTALL_PING", "1")
+        .env("FAKE_AUTTER_CALLS", &calls_log)
+        .env("FAKE_EXCHANGE_FAILS", "1")
+        .env("INSTALL_NONCE", "unused")
+        .env("API_BASE", "http://127.0.0.1:9")
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HOMEDRIVE", home_drive)
+        .env("HOMEPATH", home_path)
+        .env("GIT_CONFIG_GLOBAL", home.path().join(".gitconfig"))
+        .env("APPDATA", home.path().join("AppData").join("Roaming"))
+        .env("LOCALAPPDATA", home.path().join("AppData").join("Local"))
+        .env_remove("AUTTER_INSTALL_ONLY")
+        .env_remove("AUTTER_INSTALL_DRY_RUN")
+        .env_remove("AUTTER_RESTART_DAEMON_AFTER_INSTALL");
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let result = run_command_with_timeout(&mut command, Duration::from_secs(120));
+    assert!(
+        home.path()
+            .join(".autter")
+            .join("bin")
+            .join("autter.exe")
+            .is_file(),
+        "the binary must be installed\nstdout:\n{}\nstderr:\n{}",
+        result.stdout,
+        result.stderr
+    );
+    let calls = fs::read_to_string(&calls_log)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| line.split(' ').next().unwrap_or_default().to_string())
+        .filter(|call| matches!(call.as_str(), "exchange-nonce" | "login" | "onboard"))
+        .collect();
+    Some((result, calls))
+}
+
+#[test]
+fn windows_install_only_skips_sign_in_and_onboarding() {
+    // Without the variable the stand-in sees all three, which shows the
+    // stand-in records what the installer runs.
+    let Some((result, calls)) = install_stand_in(&[]) else {
+        eprintln!("skipped: rustc is not on PATH to build the stand-in autter.exe");
+        return;
+    };
+    assert!(
+        result.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        result.stdout,
+        result.stderr
+    );
+    assert_eq!(calls, vec!["exchange-nonce", "login", "onboard"]);
+
+    let (result, calls) =
+        install_stand_in(&[("AUTTER_INSTALL_ONLY", "1")]).expect("the stand-in built once already");
+    assert!(
+        result.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(calls.is_empty(), "install-only ran {calls:?}");
+    assert!(
+        !result.stdout.contains("Launching login"),
+        "{}",
+        result.stdout
+    );
+    let last = result
+        .stdout
+        .lines()
+        .map(str::trim_end)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        last.starts_with("autter 9.9.9 installed at ")
+            && last.ends_with(r"\.autter\bin\autter.exe"),
+        "the last line must be `autter <version> installed at <path>`, got {last:?}\nstdout:\n{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn windows_install_only_guards_every_sign_in_and_onboarding_call() {
+    let script = fs::read_to_string(install_script_path()).expect("failed to read install.ps1");
+    assert!(script.contains("$installOnly = ($env:AUTTER_INSTALL_ONLY -eq '1')"));
+    assert!(script.contains("if (-not $installOnly -and $env:INSTALL_NONCE -and $env:API_BASE) {"));
+    assert!(script.contains("if ($needLogin -and -not $installOnly) {"));
+    let onboard = script
+        .find("& $finalExe onboard")
+        .expect("install.ps1 runs onboarding");
+    let guard = script[..onboard]
+        .rfind("if (-not $installOnly) {")
+        .expect("onboarding is inside the install-only guard");
+    assert!(
+        !script[guard..onboard].contains("\n}"),
+        "the guard must still be open where onboarding runs"
+    );
+    assert_eq!(script.matches("& $finalExe onboard").count(), 1);
+    assert_eq!(script.matches("& $finalExe login").count(), 1);
+    assert_eq!(script.matches("& $finalExe exchange-nonce").count(), 1);
+}

@@ -68,6 +68,18 @@ pub enum ErrorKind {
     CaptureBroken,
     /// `verify`: a note failed the integrity check.
     IntegrityFailed,
+    /// `setup wait`: the person pressed Deny on the approval page.
+    ApprovalDenied,
+    /// `setup wait`: the sign-in request expired before it was approved.
+    ApprovalExpired,
+    /// `setup wait`: no sign-in request is open on this machine.
+    NoPendingRequest,
+    /// `setup begin`: the server's sign-in link is not on the web app's host.
+    UnexpectedVerificationHost,
+    /// The Autter API could not be reached.
+    Network,
+    /// The Autter API is refusing requests from this network for now.
+    RateLimited,
     /// Anything else that went wrong at runtime.
     Runtime,
 }
@@ -86,6 +98,12 @@ impl ErrorKind {
             ErrorKind::NothingCaptured => "nothing_captured",
             ErrorKind::CaptureBroken => "capture_broken",
             ErrorKind::IntegrityFailed => "integrity_failed",
+            ErrorKind::ApprovalDenied => "approval_denied",
+            ErrorKind::ApprovalExpired => "approval_expired",
+            ErrorKind::NoPendingRequest => "no_pending_request",
+            ErrorKind::UnexpectedVerificationHost => "unexpected_verification_host",
+            ErrorKind::Network => "network",
+            ErrorKind::RateLimited => "rate_limited",
             ErrorKind::Runtime => "runtime_error",
         }
     }
@@ -102,6 +120,12 @@ impl ErrorKind {
             | ErrorKind::NotSignedIn
             | ErrorKind::SyncUnhealthy
             | ErrorKind::CheckFailed
+            | ErrorKind::ApprovalDenied
+            | ErrorKind::ApprovalExpired
+            | ErrorKind::NoPendingRequest
+            | ErrorKind::UnexpectedVerificationHost
+            | ErrorKind::Network
+            | ErrorKind::RateLimited
             | ErrorKind::Runtime => super::EXIT_RUNTIME_ERROR,
         }
     }

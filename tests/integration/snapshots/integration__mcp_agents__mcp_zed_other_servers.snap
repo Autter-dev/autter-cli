@@ -1,0 +1,29 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Zed, case)"
+---
+status before: installed=true registered=false url_matches=false auth=None
+connect: connected
+  via: ~/.config/zed/settings.json
+  backups: 1
+  note: Zed asks you to sign in to Autter the first time it connects
+status after: registered=true url_matches=true auth=Some(Oauth)
+file after:
+{
+  "theme": "One Dark",
+  "context_servers": {
+    "local-tool": {
+      "command": "some-mcp",
+      "args": ["--stdio"],
+      "env": {}
+    },
+    "remote-tool": {
+      "url": "https://mcp.example.test/mcp",
+      "headers": { "Authorization": "Bearer placeholder" }
+    },
+    "autter": {
+      "url": "https://api.autter.dev/mcp"
+    }
+  },
+  "vim_mode": true
+}

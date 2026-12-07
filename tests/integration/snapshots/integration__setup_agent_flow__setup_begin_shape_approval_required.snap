@@ -1,0 +1,24 @@
+---
+source: tests/integration/setup_agent_flow.rs
+expression: shape_text(&first)
+---
+{
+  "api": {
+    "base": "string",
+    "default": "boolean"
+  },
+  "approval": {
+    "device_name": "string",
+    "expires_at": "string",
+    "interval_seconds": "integer",
+    "url": "string",
+    "user_code": "string"
+  },
+  "command": "string",
+  "next": {
+    "run": "string",
+    "tell_user": "string"
+  },
+  "schema_version": "integer",
+  "state": "string"
+}

@@ -1,0 +1,9 @@
+{
+  // kept by hand
+  "mcpServers": {
+    "github": {
+      "command": "npx", // local
+      "args": ["-y", "@modelcontextprotocol/server-github"]
+    }
+  }
+}

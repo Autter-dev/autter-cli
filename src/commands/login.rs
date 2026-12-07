@@ -11,6 +11,10 @@ use crate::auth::{CredentialStore, OAuthClient};
 use crate::ui::signin::{self, SigninEnd, SigninScreen};
 use crate::ui::{self, SelectItem, rail};
 
+/// `autter login --no-browser`: never start the system browser from this
+/// process; the link is only printed.
+static NO_BROWSER: AtomicBool = AtomicBool::new(false);
+
 /// Result of running the OAuth device-login flow.
 pub enum LoginOutcome {
     /// Valid credentials were already present; no new login was performed.
@@ -126,7 +130,7 @@ pub fn run_device_login_with(login_ui: LoginUi) -> Result<LoginOutcome, String> 
     eprintln!();
 
     // Try to open browser automatically
-    if open_browser(display_url).is_err() {
+    if !NO_BROWSER.load(Ordering::Relaxed) && open_browser(display_url).is_err() {
         eprintln!("  (Could not open browser automatically)");
         eprintln!();
     }
@@ -586,6 +590,16 @@ pub fn handle_login(args: &[String]) {
         return;
     }
 
+    let no_browser = args.iter().any(|arg| arg == "--no-browser");
+    NO_BROWSER.store(no_browser, Ordering::Relaxed);
+
+    // `--json` is two-phase: print the approval link and exit; the same
+    // command run again waits for the approval. It never blocks on a prompt.
+    if args.iter().any(|arg| arg == "--json") {
+        crate::commands::setup::handle_login_json(args, !no_browser);
+        return;
+    }
+
     match run_device_login() {
         Ok(LoginOutcome::AlreadyLoggedIn) => {
             eprintln!("Already logged in. Use 'autter logout' to log out first.");
@@ -609,7 +623,11 @@ pub fn handle_login(args: &[String]) {
 }
 
 /// Attempt to open a URL in the system's default browser
-fn open_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_browser(url: &str) -> Result<(), String> {
+    if NO_BROWSER.load(Ordering::Relaxed) {
+        return Err("opening a browser is turned off (--no-browser)".to_string());
+    }
+
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut cmd = std::process::Command::new("open");

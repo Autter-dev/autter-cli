@@ -70,6 +70,8 @@ const HELP_INVOCATIONS: &[&[&str]] = &[
     &["memory", "--help"],
     &["context", "--help"],
     &["mcp", "--help"],
+    &["mcp", "connect", "--help"],
+    &["mcp", "status", "--help"],
     &["telemetry", "--help"],
     &["telemetry", "off", "--help"],
     &["notes", "--help"],

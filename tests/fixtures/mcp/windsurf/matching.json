@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "autter": {
+      "serverUrl": "https://api.autter.dev/mcp"
+    }
+  }
+}

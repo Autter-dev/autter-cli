@@ -158,7 +158,10 @@ pub fn handle_autter(args: &[String]) {
             | "context"
             | "mcp"
     ) || (args[0] == "lineage"
-        && commands::lineage::blame_why_args(&args[1..]).is_none());
+        && commands::lineage::blame_why_args(&args[1..]).is_none())
+        // `setup begin`/`setup wait`: a coding agent signs the person in
+        // before any background service exists. Bare `setup` is `onboard`.
+        || (args[0] == "setup" && commands::setup::handles(&args[1..]));
     // A help request never needs the background service: `stats --help` used
     // to fail when it was unreachable while `--help stats` worked.
     let needs_daemon = !help_requested && !works_without_daemon;
@@ -409,6 +412,9 @@ pub fn handle_autter(args: &[String]) {
         }
         "flush-metrics-db" => {
             commands::flush_metrics_db::handle_flush_metrics_db(&args[1..]);
+        }
+        "setup" if commands::setup::handles(&args[1..]) => {
+            commands::setup::handle_setup(&args[1..]);
         }
         "onboard" | "onboarding" | "setup" => {
             commands::onboard::handle_onboard(&args[1..]);

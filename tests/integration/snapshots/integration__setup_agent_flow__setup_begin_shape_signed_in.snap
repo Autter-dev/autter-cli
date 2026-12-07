@@ -1,0 +1,36 @@
+---
+source: tests/integration/setup_agent_flow.rs
+expression: shape_text(&again)
+---
+{
+  "account": {
+    "email": "string",
+    "name": "string"
+  },
+  "api": {
+    "base": "string",
+    "default": "boolean"
+  },
+  "command": "string",
+  "next": {
+    "ask_user": "string",
+    "run": "string"
+  },
+  "schema_version": "integer",
+  "state": "string",
+  "workspace": {
+    "id": "string",
+    "name": "string",
+    "role": "string",
+    "slug": "string",
+    "url": "string"
+  },
+  "workspaces": [
+    {
+      "name": "string",
+      "role": "string",
+      "slug": "string"
+    }
+  ],
+  "workspaces_total": "integer"
+}

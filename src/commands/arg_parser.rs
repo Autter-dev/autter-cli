@@ -841,7 +841,7 @@ Examples:
     },
     HelpEntry {
         name: "onboard",
-        aliases: &["onboarding", "setup"],
+        aliases: &["onboarding"],
         summary: "Set up Autter (connect to the platform or run local)",
         body: "\
 autter onboard [options]
@@ -864,15 +864,52 @@ autter onboard [options]
   (`autter sync import --yes`) or delete it (`autter sync purge --force`).",
     },
     HelpEntry {
+        name: "setup",
+        aliases: &[],
+        summary: "Set up Autter, or let a coding agent do it step by step",
+        body: "\
+autter setup [options]
+autter setup begin [--json] [--agent <id>] [--switch-workspace]
+autter setup wait [--json] [--timeout <seconds>]
+
+  With no subcommand, `autter setup` is `autter onboard` and takes its
+  options (see `autter onboard --help`).
+
+  The subcommands are for a coding agent that sets Autter up for the person
+  it works with. They never read stdin, never open a browser and never wait
+  longer than their timeout. With --json each prints one document with
+  `state` and a `next` object that names the next step.
+
+  begin   Report who is signed in on this machine. When nobody is, start one
+          browser approval and print its link; a request that is still open
+          is shown again, not replaced.
+            --agent <id>         The agent running the setup (claude-code,
+                                 cursor, codex, vscode, gemini, opencode,
+                                 other). Shown on the approval page.
+            --switch-workspace   Start a new approval even when signed in, to
+                                 choose another workspace.
+  wait    Wait for the approval that `begin` started. Signs this machine in
+          when it is approved; answers `approval_pending` when time runs out.
+            --timeout <seconds>  How long to wait (default 90, at most 600).
+
+  No command prints the device code or a token. The pending request is kept
+  in ~/.autter/internal/pending-login.json, readable by you only.",
+    },
+    HelpEntry {
         name: "login",
         aliases: &[],
         summary: "Sign in to Autter in the browser",
         body: "\
-autter login [--token <token>]
+autter login [--no-browser] [--json [--timeout <seconds>]] [--token <token>]
 
   Sign in to Autter. Opens a browser, shows a one-time code, and waits
   until you approve the device. No token paste is required.
 
+  --no-browser      Print the link and never open a browser from here.
+  --json            Sign in in two calls, one JSON document each: the first
+                    prints the approval link and exits, the same command run
+                    again waits (--timeout, default 90, at most 600 seconds)
+                    and signs in once the request is approved.
   --token <token>   Non-interactive fallback: complete sign-in with a
                     personal access token (autter_pat_...) from\n                    Settings > Keys and tokens. Runtime keys (autter_rt_,\n                    autter_rtc_, autter_rtu_) are for telemetry, not login.",
     },
@@ -1152,25 +1189,40 @@ autter tests clean [--pr <n>] [--force] [--json]
         name: "mcp",
         aliases: &[],
         summary: "Connect your coding agents to Autter's MCP server",
-        body: "autter mcp connect [--agent <name>]... [--dry-run] [--json]
+        body: "autter mcp connect [--agent <name>]... [--dry-run] [--force] [--json]
 autter mcp disconnect [--agent <name>]... [--dry-run] [--json]
+autter mcp status [--agent <name>]... [--json]
 
   connect     Add Autter's MCP server (<api base>/mcp) as `autter` to the
               user-level MCP config of each installed agent: Claude Code
               (claude mcp add, else ~/.claude.json), Codex (codex mcp add, else
               ~/.codex/config.toml), Cursor (~/.cursor/mcp.json), VS Code (the
-              user mcp.json), Gemini CLI (~/.gemini/settings.json) and OpenCode
-              (~/.config/opencode/opencode.json). Only the URL is written: the
-              server signs you in with OAuth the first time an agent uses it.
-              An existing `autter` entry is replaced, never duplicated.
+              user mcp.json), Gemini CLI (~/.gemini/settings.json), OpenCode
+              (~/.config/opencode/opencode.json), Copilot CLI
+              (~/.copilot/mcp-config.json) and Zed (its settings.json). Only
+              the URL is written: the server signs you in with OAuth the first
+              time an agent uses it. The entry is never duplicated. An `autter`
+              entry that points at another URL is left as it is and reported
+              as \"needs attention\"; --force replaces it.
+              Windsurf is detected but not written: its entry is printed for
+              you to add by hand (\"add by hand\").
   disconnect  Remove only the `autter` entry from each agent.
+  status      Say, for each agent, whether it is installed, whether `autter`
+              is registered, whether the entry points at this server and how it
+              signs in (OAuth, or a token header). Reads only; runs no agent
+              and changes nothing.
 
   --agent     Only this agent (repeatable or comma-separated): claude, codex,
-              cursor, vscode, gemini, opencode.
-  --dry-run   Show the commands and file changes without making them.
+              cursor, vscode, gemini, opencode, windsurf, copilot, zed.
+  --dry-run   connect, disconnect: show the commands and file changes without
+              making them.
+  --force     connect: replace an `autter` entry that points at another URL.
+  --json      One document: schema_version, command (\"mcp connect\", ...),
+              url and one entry per agent with its status and sign_in hint.
 
   Agents that are not installed are skipped. Every file is backed up next to
-  itself (<file>.autter-backup-<time>) before it is changed.",
+  itself (<file>.autter-backup-<time>) before it is changed; a file that does
+  not parse is never rewritten.",
     },
     HelpEntry {
         name: "telemetry",

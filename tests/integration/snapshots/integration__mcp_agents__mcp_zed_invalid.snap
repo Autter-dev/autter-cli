@@ -1,0 +1,11 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Zed, case)"
+---
+status before: installed=true registered=false url_matches=false auth=None
+  problem: ~/.config/zed/settings.json: Expected value after colon in object property on line 2 column 1
+connect: failed
+  backups: 0
+  note: ~/.config/zed/settings.json: Expected value after colon in object property on line 2 column 1; left unchanged
+status after: registered=false url_matches=false auth=None
+file: unchanged

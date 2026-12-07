@@ -1,0 +1,25 @@
+---
+source: tests/integration/json_contract.rs
+expression: shape_text(&connected)
+---
+{
+  "agents": [
+    {
+      "agent": "string",
+      "backups": [],
+      "name": "string",
+      "notes": [
+        "string"
+      ],
+      "sign_in": "string",
+      "status": "string",
+      "via": [
+        "string"
+      ]
+    }
+  ],
+  "command": "string",
+  "dry_run": "boolean",
+  "schema_version": "integer",
+  "url": "string"
+}

@@ -35,6 +35,46 @@ fn validate_https_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a device request tells the server beyond the device itself.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceRequest {
+    /// `agent_setup` when a coding agent drives the sign-in; absent for `autter login`.
+    pub purpose: Option<&'static str>,
+    /// The agent's self-reported id (`claude-code`, `cursor`, ...).
+    pub agent: Option<String>,
+}
+
+/// Why a device code could not be issued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceCodeError {
+    /// The server was not reached.
+    Transport(String),
+    /// The server answered with a status other than 200.
+    Http { status: u16, detail: String },
+    /// A 200 whose body is not a device authorization.
+    Invalid(String),
+}
+
+/// One answer of the token endpoint to a device-code poll.
+pub enum DevicePoll {
+    Approved(StoredCredentials),
+    Pending,
+    SlowDown,
+    Denied,
+    Expired,
+    /// The server does not know the code, or it was already used.
+    Gone(String),
+    /// No answer about the code: the network failed or a proxy answered.
+    Transport(String),
+    /// The server refused for another reason; the message is ready to show.
+    Failed(String),
+}
+
+/// The name this machine reports with a device request (its hostname).
+pub fn device_name() -> String {
+    crate::api::client::resolve_hostname().unwrap_or_else(|| "autter CLI".to_string())
+}
+
 impl OAuthClient {
     /// Create a new OAuth client using the current config
     /// Uses Config::fresh() to support runtime config updates (daemon mode)
@@ -96,23 +136,46 @@ impl OAuthClient {
     /// Start the device authorization flow
     /// Returns (device_code, user_code, verification_url, expires_in, interval)
     pub fn start_device_flow(&self) -> Result<DeviceAuthResponse, String> {
+        self.request_device_code(&DeviceRequest::default())
+            .map_err(|error| match error {
+                DeviceCodeError::Transport(detail) => {
+                    format!("Failed to connect to server: {}", detail)
+                }
+                DeviceCodeError::Http { status, detail } => format!(
+                    "Login could not start (HTTP {}). {}. Paste an access token instead: autter login --token <token>",
+                    status, detail
+                ),
+                DeviceCodeError::Invalid(detail) => detail,
+            })
+    }
+
+    /// Ask the server for a device code. `request` adds what an agent-driven
+    /// setup reports about itself; the default is what `autter login` sends.
+    pub fn request_device_code(
+        &self,
+        request: &DeviceRequest,
+    ) -> Result<DeviceAuthResponse, DeviceCodeError> {
         let url = format!("{}/worker/oauth/device/code", self.base_url);
 
         // Self-report device metadata so the approval screen and the persisted
         // device record can show a meaningful "which device" (best-effort).
-        let device_name =
-            crate::api::client::resolve_hostname().unwrap_or_else(|| "autter CLI".to_string());
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "client_id": "autter-cli",
-            "device_name": device_name,
+            "device_name": device_name(),
             "os": std::env::consts::OS,
             "cli_version": env!("CARGO_PKG_VERSION"),
         });
+        if let Some(purpose) = request.purpose {
+            body["purpose"] = serde_json::Value::String(purpose.to_string());
+        }
+        if let Some(agent) = request.agent.as_deref() {
+            body["agent"] = serde_json::Value::String(agent.to_string());
+        }
 
-        let (_agent, request) = ApiContext::http_post(&url, Some(30));
-        let request = request.set("Content-Type", "application/json");
-        let response = http::send_with_body(request, &body.to_string())
-            .map_err(|e| format!("Failed to connect to server: {}", e))?;
+        let (_agent, http_request) = ApiContext::http_post(&url, Some(30));
+        let http_request = http_request.set("Content-Type", "application/json");
+        let response = http::send_with_body(http_request, &body.to_string())
+            .map_err(DeviceCodeError::Transport)?;
 
         if response.status_code != 200 {
             let body = response.as_str().unwrap_or("").trim();
@@ -121,18 +184,18 @@ impl OAuthClient {
             } else {
                 body.chars().take(300).collect()
             };
-            return Err(format!(
-                "Login could not start (HTTP {}). {}. Paste an access token instead: autter login --token <token>",
-                response.status_code, detail
-            ));
+            return Err(DeviceCodeError::Http {
+                status: response.status_code,
+                detail,
+            });
         }
 
         let body = response
             .as_str()
-            .map_err(|e| format!("Invalid response encoding: {}", e))?;
+            .map_err(|e| DeviceCodeError::Invalid(format!("Invalid response encoding: {}", e)))?;
 
         serde_json::from_str::<DeviceAuthResponse>(body)
-            .map_err(|e| format!("Invalid response from server: {}", e))
+            .map_err(|e| DeviceCodeError::Invalid(format!("Invalid response from server: {}", e)))
     }
 
     /// Poll for token with the given device code
@@ -155,7 +218,6 @@ impl OAuthClient {
         expires_in: u32,
         cancel: &AtomicBool,
     ) -> Result<StoredCredentials, String> {
-        let url = format!("{}/worker/oauth/token", self.base_url);
         let mut elapsed = 0u32;
         let mut current_interval = interval;
 
@@ -172,78 +234,109 @@ impl OAuthClient {
             }
             elapsed += current_interval;
 
-            let body = serde_json::json!({
-                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                "device_code": device_code,
-                "client_id": "autter-cli"
-            });
-
-            let (_agent, request) = ApiContext::http_post(&url, Some(30));
-            let request = request.set("Content-Type", "application/json");
-            let response = http::send_with_body(request, &body.to_string())
-                .map_err(|e| format!("Failed to connect to server: {}", e))?;
-
-            let response_body = response
-                .as_str()
-                .map_err(|e| format!("Invalid response encoding: {}", e))?;
-
-            if response.status_code == 200 {
-                let token_response: TokenResponse = serde_json::from_str(response_body)
-                    .map_err(|e| format!("Invalid token response: {}", e))?;
-
-                let now = chrono::Utc::now().timestamp();
-                return Ok(StoredCredentials {
-                    access_token: token_response.access_token,
-                    refresh_token: token_response.refresh_token,
-                    access_token_expires_at: now + token_response.expires_in as i64,
-                    refresh_token_expires_at: now + token_response.refresh_expires_in as i64,
-                    refresh_failed: None,
-                });
-            }
-
-            // Parse error response
-            let error: OAuthError = match serde_json::from_str(response_body) {
-                Ok(e) => e,
-                Err(_) => {
-                    let detail = response_body.trim();
-                    let snippet = if detail.is_empty() {
-                        "no details".to_string()
-                    } else {
-                        detail.chars().take(200).collect()
-                    };
-                    return Err(format!(
-                        "Login failed (HTTP {}): {}. Paste an access token instead: autter login --token <token>",
-                        response.status_code, snippet
-                    ));
-                }
-            };
-
-            match error.error.as_str() {
-                "authorization_pending" => {
-                    // Keep polling - user hasn't approved yet
-                    continue;
-                }
-                "slow_down" => {
+            match self.poll_device_token_once(device_code, 30) {
+                DevicePoll::Approved(creds) => return Ok(creds),
+                // Keep polling - user hasn't approved yet
+                DevicePoll::Pending => continue,
+                DevicePoll::SlowDown => {
                     // Increase interval by 5 seconds per RFC 8628
                     current_interval += 5;
                     continue;
                 }
-                "access_denied" => {
-                    return Err("Authorization was denied".to_string());
-                }
-                "expired_token" => {
+                DevicePoll::Denied => return Err("Authorization was denied".to_string()),
+                DevicePoll::Expired => {
                     return Err("Device code expired. Please try again.".to_string());
                 }
-                _ => {
-                    let msg = error
-                        .error_description
-                        .unwrap_or_else(|| error.error.clone());
-                    return Err(format!("Authorization failed: {}", msg));
+                DevicePoll::Gone(message)
+                | DevicePoll::Transport(message)
+                | DevicePoll::Failed(message) => {
+                    return Err(message);
                 }
             }
         }
 
         Err("Device code expired. Please try again.".to_string())
+    }
+
+    /// Ask the token endpoint once whether `device_code` was approved. Never
+    /// sleeps; the caller keeps the server's interval.
+    pub fn poll_device_token_once(&self, device_code: &str, timeout_secs: u64) -> DevicePoll {
+        let url = format!("{}/worker/oauth/token", self.base_url);
+        let body = serde_json::json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": device_code,
+            "client_id": "autter-cli"
+        });
+
+        let (_agent, request) = ApiContext::http_post(&url, Some(timeout_secs));
+        let request = request.set("Content-Type", "application/json");
+        let response = match http::send_with_body(request, &body.to_string()) {
+            Ok(response) => response,
+            Err(e) => return DevicePoll::Transport(format!("Failed to connect to server: {}", e)),
+        };
+
+        let response_body = match response.as_str() {
+            Ok(body) => body,
+            Err(e) => return DevicePoll::Failed(format!("Invalid response encoding: {}", e)),
+        };
+
+        if response.status_code == 200 {
+            let token_response: TokenResponse = match serde_json::from_str(response_body) {
+                Ok(token_response) => token_response,
+                Err(e) => return DevicePoll::Failed(format!("Invalid token response: {}", e)),
+            };
+
+            let now = chrono::Utc::now().timestamp();
+            return DevicePoll::Approved(StoredCredentials {
+                access_token: token_response.access_token,
+                refresh_token: token_response.refresh_token,
+                access_token_expires_at: now + token_response.expires_in as i64,
+                refresh_token_expires_at: now + token_response.refresh_expires_in as i64,
+                refresh_failed: None,
+            });
+        }
+
+        // Parse error response
+        let error: OAuthError = match serde_json::from_str(response_body) {
+            Ok(e) => e,
+            Err(_) => {
+                let detail = response_body.trim();
+                let snippet = if detail.is_empty() {
+                    "no details".to_string()
+                } else {
+                    detail.chars().take(200).collect()
+                };
+                let message = format!(
+                    "Login failed (HTTP {}): {}. Paste an access token instead: autter login --token <token>",
+                    response.status_code, snippet
+                );
+                // A proxy or an overloaded server, not an answer about the code.
+                return if response.status_code >= 500 {
+                    DevicePoll::Transport(message)
+                } else {
+                    DevicePoll::Failed(message)
+                };
+            }
+        };
+
+        match error.error.as_str() {
+            "authorization_pending" => DevicePoll::Pending,
+            "slow_down" => DevicePoll::SlowDown,
+            "access_denied" => DevicePoll::Denied,
+            "expired_token" => DevicePoll::Expired,
+            code => {
+                let gone = code == "invalid_grant";
+                let msg = error
+                    .error_description
+                    .unwrap_or_else(|| error.error.clone());
+                let message = format!("Authorization failed: {}", msg);
+                if gone {
+                    DevicePoll::Gone(message)
+                } else {
+                    DevicePoll::Failed(message)
+                }
+            }
+        }
     }
 
     /// Refresh the access token using a refresh token

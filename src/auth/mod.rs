@@ -4,6 +4,7 @@ pub mod credentials;
 pub mod identity;
 pub mod key_kind;
 pub mod notice;
+pub mod pending_login;
 pub mod state;
 pub mod types;
 

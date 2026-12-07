@@ -1,0 +1,23 @@
+---
+source: tests/integration/json_contract.rs
+expression: shape_text(&status)
+---
+{
+  "agents": [
+    {
+      "agent": "string",
+      "auth": "null",
+      "files": [],
+      "installed": "boolean",
+      "manual": "boolean",
+      "name": "string",
+      "problems": [],
+      "registered": "boolean",
+      "sign_in": "string",
+      "url_matches": "boolean"
+    }
+  ],
+  "command": "string",
+  "schema_version": "integer",
+  "url": "string"
+}

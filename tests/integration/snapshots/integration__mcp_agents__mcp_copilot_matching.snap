@@ -1,0 +1,11 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Copilot, case)"
+---
+status before: installed=true registered=true url_matches=true auth=Some(Oauth)
+connect: already connected
+  via: ~/.copilot/mcp-config.json
+  backups: 0
+  note: Copilot CLI asks you to sign in to Autter the first time it connects
+status after: registered=true url_matches=true auth=Some(Oauth)
+file: unchanged

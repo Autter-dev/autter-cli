@@ -344,3 +344,145 @@ fn installing_over_an_npm_install_removes_the_npm_marker() {
     assert!(home.path().join(".autter/bin/autter").is_file());
     assert!(!marker.exists(), "the npm marker must be removed");
 }
+
+/// `--install-only` as a coding agent runs it: the stand-in binary is
+/// installed with no controlling terminal and with an install token in the
+/// environment, as an argument to the script file or, when `piped`, through
+/// `curl … | bash -s -- --install-only`.
+fn install_only(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    piped: bool,
+) -> (Output, Vec<String>, tempfile::TempDir) {
+    use std::os::unix::process::CommandExt;
+    let home = home_with_zshrc();
+    let tools = tempfile::tempdir().unwrap();
+    let binary = fake_autter(tools.path());
+    let script = std::fs::read(install_script()).unwrap();
+    let mut command = Command::new("bash");
+    if piped {
+        command.args(["-s", "--"]);
+    } else {
+        command.arg(install_script());
+    }
+    command.args(args);
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut all = vec![
+        ("AUTTER_LOCAL_BINARY", binary.to_str().unwrap()),
+        ("AUTTER_NO_INSTALL_PING", "1"),
+        // The install command from the app carries a token; install-only
+        // must not spend it. A failing exchange would also start `login`.
+        ("INSTALL_NONCE", "unused"),
+        ("API_BASE", "http://127.0.0.1:9"),
+        ("FAKE_EXCHANGE_FAILS", "1"),
+    ];
+    all.extend_from_slice(envs);
+    let output = run(command, home.path(), &all, piped.then_some(&script[..]));
+    let calls = std::fs::read_to_string(tools.path().join("calls.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (output, calls, home)
+}
+
+fn assert_installed_only(what: &str, output: &Output, calls: &[String], home: &Path) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{what}: {stderr}");
+    // Neither `exchange-nonce`, `login` nor `onboard` ran.
+    assert!(calls.is_empty(), "{what}: the installer ran {calls:?}");
+    assert!(!stderr.contains("sign you in"), "{what}: {stderr}");
+    assert!(!stdout.contains("Launching login"), "{what}: {stdout}");
+    // The binary is in place and linked.
+    let binary = home.join(".autter/bin/autter");
+    assert!(binary.is_file(), "{what}: binary missing");
+    assert_eq!(
+        std::fs::read_link(home.join(".local/bin/autter")).unwrap(),
+        binary,
+        "{what}: ~/.local/bin/autter must link to the binary"
+    );
+    // The last line is the one a caller reads.
+    assert_eq!(
+        stdout.lines().last().unwrap_or_default(),
+        format!("autter 9.9.9 installed at {}", binary.display()),
+        "{what}: {stdout}"
+    );
+}
+
+#[test]
+fn install_only_flag_skips_sign_in_and_onboarding() {
+    let (output, calls, home) = install_only(&["--install-only"], &[], false);
+    assert_installed_only("--install-only", &output, &calls, home.path());
+}
+
+#[test]
+fn install_only_by_environment_variable_skips_sign_in_and_onboarding() {
+    let (output, calls, home) = install_only(&[], &[("AUTTER_INSTALL_ONLY", "1")], false);
+    assert_installed_only("AUTTER_INSTALL_ONLY=1", &output, &calls, home.path());
+}
+
+#[test]
+fn install_only_works_piped_into_bash() {
+    // curl -fsSL …/install.sh | bash -s -- --install-only
+    let (output, calls, home) = install_only(&["--install-only"], &[], true);
+    assert_installed_only("piped --install-only", &output, &calls, home.path());
+}
+
+#[test]
+fn install_only_never_opens_the_terminal() {
+    // Every use of /dev/tty in the script is behind the install-only guard:
+    // the sign-in and onboarding blocks, which that mode skips.
+    let script = std::fs::read_to_string(install_script()).unwrap();
+    let guarded_from = script
+        .find("if [ \"$INSTALL_ONLY\" != \"true\" ] && [ \"$NEED_LOGIN\" = \"true\" ]; then")
+        .expect("the sign-in block is guarded");
+    for (offset, _) in script.match_indices("</dev/tty") {
+        assert!(
+            offset > guarded_from,
+            "/dev/tty is read outside the guarded blocks"
+        );
+    }
+    let onboarding = &script[guarded_from..];
+    assert!(
+        onboarding
+            .contains("if [ \"$INSTALL_ONLY\" = \"true\" ]; then\n    :\nelif ( : </dev/tty )")
+            || onboarding.contains(
+                "if [ \"$INSTALL_ONLY\" = \"true\" ]; then\r\n    :\r\nelif ( : </dev/tty )"
+            ),
+        "onboarding is skipped before the terminal is tried"
+    );
+}
+
+#[test]
+fn install_only_is_in_the_help_and_the_dry_run_plan() {
+    let home = home_with_zshrc();
+
+    let mut help = Command::new("bash");
+    help.arg(install_script()).arg("--help");
+    let output = run(help, home.path(), &[], None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("--install-only") && stdout.contains("AUTTER_INSTALL_ONLY=1"),
+        "{stdout}"
+    );
+
+    let mut plan = Command::new("bash");
+    plan.arg(install_script())
+        .args(["--dry-run", "--install-only"]);
+    let output = run(plan, home.path(), &[], None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        stdout.contains("stop there (--install-only)")
+            && !stdout.contains("5. run 'autter onboard'"),
+        "{stdout}"
+    );
+    assert_eq!(files_under(home.path()), vec![".zshrc".to_string()]);
+}

@@ -41,20 +41,38 @@ DRY_RUN=false
 if [ "${AUTTER_INSTALL_DRY_RUN:-}" = "1" ]; then
     DRY_RUN=true
 fi
+# `--install-only` (or AUTTER_INSTALL_ONLY=1) installs the binary and stops:
+# no sign-in with the install token, no `autter login`, no `autter onboard`,
+# and the terminal is never read. It is what a coding agent runs before
+# `autter setup begin`; the last line it prints is
+# `autter <version> installed at <path>`. With a piped install:
+# curl -fsSL https://api.autter.dev/install.sh | bash -s -- --install-only
+INSTALL_ONLY=false
+if [ "${AUTTER_INSTALL_ONLY:-}" = "1" ]; then
+    INSTALL_ONLY=true
+fi
 for arg in "$@"; do
     case "$arg" in
         --dry-run)
             DRY_RUN=true
             ;;
+        --install-only)
+            INSTALL_ONLY=true
+            ;;
         -h|--help)
-            echo "Usage: install.sh [--dry-run]"
+            echo "Usage: install.sh [--dry-run] [--install-only]"
             echo ""
             echo "Installs the autter binary into ~/.autter/bin, adds it to your PATH and"
             echo "runs 'autter onboard', which asks before it installs agent hooks, changes"
             echo "your global git config or starts the background service."
             echo ""
-            echo "  --dry-run   Print what would be done; download, write and start nothing."
-            echo "              (also AUTTER_INSTALL_DRY_RUN=1)"
+            echo "  --dry-run       Print what would be done; download, write and start nothing."
+            echo "                  (also AUTTER_INSTALL_DRY_RUN=1)"
+            echo "  --install-only  Install the binary and stop: no sign-in, no 'autter onboard',"
+            echo "                  no questions. The last line printed is"
+            echo "                  'autter <version> installed at <path>'. Continue with"
+            echo "                  'autter setup begin' or 'autter onboard'."
+            echo "                  (also AUTTER_INSTALL_ONLY=1)"
             exit 0
             ;;
         *)
@@ -503,7 +521,11 @@ if [ "$DRY_RUN" = "true" ]; then
     else
         echo "  4. send one anonymous install ping (OS, CPU architecture and version only; AUTTER_NO_INSTALL_PING=1 turns it off)"
     fi
-    echo "  5. run 'autter onboard', which asks before it installs agent hooks, changes your global git config or starts the background service"
+    if [ "$INSTALL_ONLY" = "true" ]; then
+        echo "  5. stop there (--install-only): no sign-in and no 'autter onboard'"
+    else
+        echo "  5. run 'autter onboard', which asks before it installs agent hooks, changes your global git config or starts the background service"
+    fi
     echo ""
     echo "Run it again without --dry-run to install. To undo an install later: autter uninstall"
     exit 0
@@ -648,15 +670,18 @@ echo "Installed autter ${INSTALLED_VERSION}"
 # one (the command copied from the Autter app does). A failed exchange (an
 # expired or already-used token, no network) is handled before onboarding
 # below, where NEED_LOGIN is read.
+# Not with --install-only: that mode installs the binary and nothing else.
 NEED_LOGIN=false
-if [ -n "${INSTALL_NONCE:-}" ] && [ -n "${API_BASE:-}" ]; then
+if [ "$INSTALL_ONLY" != "true" ] && [ -n "${INSTALL_NONCE:-}" ] && [ -n "${API_BASE:-}" ]; then
     if ! ${INSTALL_DIR}/autter exchange-nonce; then
         NEED_LOGIN=true
     fi
 fi
 
-echo "IDE/agent hooks and git capture are configured during onboard (with consent)…"
-echo "  Run: ${INSTALL_DIR}/autter onboard"
+if [ "$INSTALL_ONLY" != "true" ]; then
+    echo "IDE/agent hooks and git capture are configured during onboard (with consent)…"
+    echo "  Run: ${INSTALL_DIR}/autter onboard"
+fi
 
 # Write the env files and point every detected shell configuration at them
 write_env_files
@@ -765,7 +790,9 @@ fi
 # onboarding asks about it. NEED_LOGIN used to be set and never read, so the
 # install went on signed out without saying so. Login needs a person (it
 # opens the browser or prints a code), so without a terminal say what to run.
-if [ "$NEED_LOGIN" = "true" ]; then
+# With --install-only none of this runs, and /dev/tty is never opened: the
+# caller (a coding agent) signs in with `autter setup begin` afterwards.
+if [ "$INSTALL_ONLY" != "true" ] && [ "$NEED_LOGIN" = "true" ]; then
     echo ""
     if ( : </dev/tty ) 2>/dev/null; then
         echo "The install command could not sign you in automatically. Launching login..."
@@ -779,7 +806,9 @@ fi
 
 echo ""
 ONBOARD_STATUS=0
-if ( : </dev/tty ) 2>/dev/null; then
+if [ "$INSTALL_ONLY" = "true" ]; then
+    :
+elif ( : </dev/tty ) 2>/dev/null; then
     ${INSTALL_DIR}/autter onboard </dev/tty || ONBOARD_STATUS=$?
 else
     ${INSTALL_DIR}/autter onboard || ONBOARD_STATUS=$?
@@ -813,3 +842,10 @@ case ":${PATH}:" in
         echo "terminal tab) so IDE terminals and coding agents see it too."
         ;;
 esac
+
+# --install-only: the last line on stdout is the one a caller reads.
+if [ "$INSTALL_ONLY" = "true" ]; then
+    echo ""
+    echo "Nothing else was set up. Next: 'autter setup begin' (from a coding agent) or 'autter onboard'."
+    echo "autter ${INSTALLED_VERSION%%$'\n'*} installed at ${INSTALL_DIR}/autter"
+fi

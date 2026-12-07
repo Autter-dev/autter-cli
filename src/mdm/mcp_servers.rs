@@ -1,10 +1,10 @@
 //! Register (or remove) Autter's MCP server in each coding agent's user-level
-//! MCP configuration, for `autter mcp connect|disconnect`.
+//! MCP configuration, for `autter mcp connect|disconnect|status`.
 //!
 //! The entry is named `autter` and carries only the server URL: the server
 //! authenticates with OAuth, so each agent signs the person in on first use
 //! and no token is ever written. Formats, from each agent's documentation
-//! (checked 2026-11-03):
+//! (the first six checked 2026-11-03, the last three 2026-12-07):
 //!
 //! | Agent | File | Entry |
 //! |---|---|---|
@@ -14,6 +14,19 @@
 //! | VS Code | `<user dir>/mcp.json` (and each profile's existing `mcp.json`) | `servers.autter = {"type":"http","url":…}` |
 //! | Gemini CLI | `~/.gemini/settings.json` | `mcpServers.autter = {"httpUrl":…}` |
 //! | OpenCode | `~/.config/opencode/opencode.json` (or an existing `opencode.jsonc`) | `mcp.autter = {"type":"remote","url":…,"enabled":true}` |
+//! | Copilot CLI | `~/.copilot/mcp-config.json` (`$COPILOT_HOME` when set) | `mcpServers.autter = {"type":"http","url":…,"tools":["*"]}` |
+//! | Zed | `~/.config/zed/settings.json` (Linux: `$XDG_CONFIG_HOME/zed`; Windows: `%APPDATA%\Zed`) | `context_servers.autter = {"url":…}` |
+//! | Windsurf | not written, see below | |
+//!
+//! Windsurf became Devin Desktop in 2026 and its documentation no longer
+//! agrees with itself on the file (`~/.codeium/windsurf/mcp_config.json` with
+//! `serverUrl`, or `~/.config/devin/mcp_config.json` with `url`). Until that
+//! can be confirmed Windsurf is a "manual" agent: `connect` prints the entry
+//! for the person to add and writes nothing; `status` and `disconnect` still
+//! read (and remove) an `autter` entry in either file.
+//!
+//! `connect` never replaces an `autter` entry that points at another URL
+//! unless it is forced: the agent is reported as `needs_attention`.
 //!
 //! JSON files are edited through the jsonc concrete syntax tree, so comments,
 //! key order and indentation stay as written; `config.toml` through
@@ -44,16 +57,22 @@ pub enum McpAgent {
     VsCode,
     Gemini,
     OpenCode,
+    Windsurf,
+    Copilot,
+    Zed,
 }
 
 impl McpAgent {
-    pub const ALL: [McpAgent; 6] = [
+    pub const ALL: [McpAgent; 9] = [
         McpAgent::ClaudeCode,
         McpAgent::Codex,
         McpAgent::Cursor,
         McpAgent::VsCode,
         McpAgent::Gemini,
         McpAgent::OpenCode,
+        McpAgent::Windsurf,
+        McpAgent::Copilot,
+        McpAgent::Zed,
     ];
 
     /// The name `--agent` takes.
@@ -65,6 +84,9 @@ impl McpAgent {
             McpAgent::VsCode => "vscode",
             McpAgent::Gemini => "gemini",
             McpAgent::OpenCode => "opencode",
+            McpAgent::Windsurf => "windsurf",
+            McpAgent::Copilot => "copilot",
+            McpAgent::Zed => "zed",
         }
     }
 
@@ -76,6 +98,9 @@ impl McpAgent {
             McpAgent::VsCode => "VS Code",
             McpAgent::Gemini => "Gemini CLI",
             McpAgent::OpenCode => "OpenCode",
+            McpAgent::Windsurf => "Windsurf",
+            McpAgent::Copilot => "Copilot CLI",
+            McpAgent::Zed => "Zed",
         }
     }
 
@@ -88,6 +113,9 @@ impl McpAgent {
             "vscode" | "vs-code" | "code" => McpAgent::VsCode,
             "gemini" | "gemini-cli" => McpAgent::Gemini,
             "opencode" | "open-code" => McpAgent::OpenCode,
+            "windsurf" => McpAgent::Windsurf,
+            "copilot" | "copilot-cli" | "github-copilot-cli" => McpAgent::Copilot,
+            "zed" => McpAgent::Zed,
             _ => return None,
         })
     }
@@ -99,6 +127,13 @@ impl McpAgent {
             McpAgent::Codex => Some("codex"),
             _ => None,
         }
+    }
+
+    /// Whether Autter leaves this agent's file to the person: its format could
+    /// not be confirmed against the vendor's documentation, so `connect`
+    /// prints the entry instead of writing a guess.
+    pub fn manual(self) -> bool {
+        matches!(self, McpAgent::Windsurf)
     }
 
     /// How the person signs in to Autter from this agent.
@@ -114,6 +149,13 @@ impl McpAgent {
             McpAgent::OpenCode => {
                 "OpenCode asks you to sign in on first use (or run: opencode mcp auth autter)"
             }
+            McpAgent::Windsurf => {
+                "Windsurf asks you to sign in to Autter the first time it connects"
+            }
+            McpAgent::Copilot => {
+                "Copilot CLI asks you to sign in to Autter the first time it connects"
+            }
+            McpAgent::Zed => "Zed asks you to sign in to Autter the first time it connects",
         }
     }
 
@@ -140,6 +182,14 @@ impl McpAgent {
             }
             McpAgent::Gemini => on_path("gemini") || home.join(".gemini").exists(),
             McpAgent::OpenCode => on_path("opencode") || env.opencode_dir.exists(),
+            McpAgent::Windsurf => {
+                on_path("windsurf")
+                    || (env.editor_installed)("windsurf")
+                    || home.join(".codeium").join("windsurf").exists()
+                    || env.devin_dir.exists()
+            }
+            McpAgent::Copilot => on_path("copilot") || env.copilot_dir.exists(),
+            McpAgent::Zed => on_path("zed") || on_path("zeditor") || env.zed_dir.exists(),
         }
     }
 
@@ -174,6 +224,17 @@ impl McpAgent {
                     json
                 }]
             }
+            // The file Windsurf read before it became Devin Desktop, then the
+            // one Devin Desktop documents. Only read, never written.
+            McpAgent::Windsurf => vec![
+                env.home
+                    .join(".codeium")
+                    .join("windsurf")
+                    .join("mcp_config.json"),
+                env.devin_dir.join("mcp_config.json"),
+            ],
+            McpAgent::Copilot => vec![env.copilot_dir.join("mcp-config.json")],
+            McpAgent::Zed => vec![env.zed_dir.join("settings.json")],
         }
     }
 
@@ -183,6 +244,7 @@ impl McpAgent {
             parent: match self {
                 McpAgent::VsCode => "servers",
                 McpAgent::OpenCode => "mcp",
+                McpAgent::Zed => "context_servers",
                 _ => "mcpServers",
             },
             entry: pairs.to_vec(),
@@ -192,7 +254,14 @@ impl McpAgent {
                 entry(&[("type", json!("http")), ("url", json!(url))])
             }
             McpAgent::Codex => Format::Toml,
-            McpAgent::Cursor => entry(&[("url", json!(url))]),
+            McpAgent::Cursor | McpAgent::Zed => entry(&[("url", json!(url))]),
+            // The entry `connect` prints for the person; never written.
+            McpAgent::Windsurf => entry(&[("serverUrl", json!(url))]),
+            McpAgent::Copilot => entry(&[
+                ("type", json!("http")),
+                ("url", json!(url)),
+                ("tools", json!(["*"])),
+            ]),
             McpAgent::Gemini => entry(&[("httpUrl", json!(url))]),
             McpAgent::OpenCode => entry(&[
                 ("type", json!("remote")),
@@ -245,6 +314,12 @@ pub struct McpEnv {
     pub vscode_user_dir: PathBuf,
     /// OpenCode's global configuration directory.
     pub opencode_dir: PathBuf,
+    /// Copilot CLI's configuration directory: `$COPILOT_HOME`, else `~/.copilot`.
+    pub copilot_dir: PathBuf,
+    /// Zed's configuration directory (holds `settings.json`).
+    pub zed_dir: PathBuf,
+    /// Devin Desktop's (Windsurf's) configuration directory.
+    pub devin_dir: PathBuf,
     /// Whether a program is on PATH (and so whether an agent's CLI is used).
     pub on_path: fn(&str) -> bool,
     /// Whether an editor app is installed even without its CLI on PATH.
@@ -278,6 +353,32 @@ fn vscode_user_dir(home: &Path) -> PathBuf {
     }
 }
 
+/// The per-user configuration directory `name` of an app that follows XDG on
+/// Linux, uses `~/.config` on macOS too, and `%APPDATA%\<windows_name>` on
+/// Windows (Zed: `crates/paths` in its source; Devin Desktop: its MCP docs).
+fn dot_config_dir(home: &Path, name: &str, windows_name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let _ = name;
+        non_empty_env("APPDATA")
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join(windows_name)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = windows_name;
+        home.join(".config").join(name)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = windows_name;
+        non_empty_env("FLATPAK_XDG_CONFIG_HOME")
+            .or_else(|| non_empty_env("XDG_CONFIG_HOME"))
+            .unwrap_or_else(|| home.join(".config"))
+            .join(name)
+    }
+}
+
 impl McpEnv {
     /// This machine's locations.
     pub fn system() -> Self {
@@ -293,6 +394,9 @@ impl McpEnv {
             .join("opencode");
         Self {
             vscode_user_dir: vscode_user_dir(&home),
+            copilot_dir: non_empty_env("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")),
+            zed_dir: dot_config_dir(&home, "zed", "Zed"),
+            devin_dir: dot_config_dir(&home, "devin", "devin"),
             home,
             claude_dir,
             claude_json,
@@ -326,7 +430,29 @@ pub enum Action {
 enum EntryState {
     Absent,
     Same,
+    /// Our URL, written another way (other fields, a header): `connect`
+    /// rewrites it.
     Different,
+    /// Another server's URL: `connect` leaves it unless forced.
+    OtherUrl,
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+}
+
+/// The URL a JSON entry points at, under whichever key its agent uses.
+fn json_entry_url(entry: &Value) -> Option<&str> {
+    ["url", "httpUrl", "serverUrl"]
+        .iter()
+        .find_map(|key| entry.get(key).and_then(Value::as_str))
+}
+
+fn has_authorization(headers: Option<&Value>) -> bool {
+    headers.and_then(Value::as_object).is_some_and(|map| {
+        map.keys()
+            .any(|key| key.eq_ignore_ascii_case("authorization"))
+    })
 }
 
 fn to_cst(value: &Value) -> CstInputValue {
@@ -457,13 +583,19 @@ fn toml_entry_state(text: &str, name: &str, url: &str) -> Result<EntryState, Str
     else {
         return Ok(EntryState::Absent);
     };
-    let same = entry.as_table_like().is_some_and(|table| {
-        table.len() == 1 && table.get("url").and_then(|u| u.as_str()) == Some(url)
-    });
+    let entry_url = entry
+        .as_table_like()
+        .and_then(|table| table.get("url"))
+        .and_then(|u| u.as_str());
+    let same = entry
+        .as_table_like()
+        .is_some_and(|table| table.len() == 1 && entry_url == Some(url));
     Ok(if same {
         EntryState::Same
-    } else {
+    } else if entry_url.is_some_and(|found| same_url(found, url)) {
         EntryState::Different
+    } else {
+        EntryState::OtherUrl
     })
 }
 
@@ -517,7 +649,10 @@ fn entry_state(format: &Format, text: &str, url: &str) -> Result<EntryState, Str
             Ok(match json_entry(text, parent, SERVER_NAME)? {
                 None => EntryState::Absent,
                 Some(value) if value == desired => EntryState::Same,
-                Some(_) => EntryState::Different,
+                Some(value) if json_entry_url(&value).is_some_and(|u| same_url(u, url)) => {
+                    EntryState::Different
+                }
+                Some(_) => EntryState::OtherUrl,
             })
         }
         Format::Toml => toml_entry_state(text, SERVER_NAME, url),
@@ -553,6 +688,10 @@ pub enum Status {
     NotConnected,
     WouldDisconnect,
     NotInstalled,
+    /// An `autter` entry points at another URL; nothing was changed.
+    NeedsAttention,
+    /// Installed, but the person adds the entry: see `snippet`.
+    Manual,
     Failed,
 }
 
@@ -566,6 +705,8 @@ impl Status {
             Status::NotConnected => "not connected",
             Status::WouldDisconnect => "would disconnect",
             Status::NotInstalled => "not installed",
+            Status::NeedsAttention => "needs attention",
+            Status::Manual => "add by hand",
             Status::Failed => "failed",
         }
     }
@@ -581,9 +722,23 @@ pub struct AgentReport {
     pub via: Vec<String>,
     pub backups: Vec<PathBuf>,
     pub notes: Vec<String>,
+    /// How the person signs in to Autter from this agent.
+    pub sign_in: &'static str,
     /// For `--dry-run`: the planned file changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// For `manual`: the JSON to add to the agent's MCP file by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+}
+
+/// How `connect` and `disconnect` run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApplyOptions {
+    /// Report what would change; write and run nothing.
+    pub dry_run: bool,
+    /// Replace an `autter` entry that points at another URL.
+    pub force: bool,
 }
 
 /// Runs an agent's CLI; `Err` carries why it failed.
@@ -644,10 +799,21 @@ impl AgentReport {
             via: Vec::new(),
             backups: Vec::new(),
             notes: Vec::new(),
+            sign_in: agent.sign_in_hint(),
             diff: None,
+            snippet: None,
         }
     }
 }
+
+fn other_url_note(file: &Path, hint: &str) -> String {
+    format!(
+        "{}: `{SERVER_NAME}` points at another URL; left unchanged ({hint})",
+        file.display()
+    )
+}
+
+const FORCE_HINT: &str = "run again with --force to replace it";
 
 /// Connect or disconnect one agent. `run` executes the agent's own CLI.
 pub fn apply(
@@ -655,7 +821,7 @@ pub fn apply(
     action: Action,
     url: &str,
     env: &McpEnv,
-    dry_run: bool,
+    options: ApplyOptions,
     run: &mut Runner<'_>,
 ) -> AgentReport {
     if !agent.installed(env) {
@@ -663,6 +829,9 @@ pub fn apply(
     }
     let format = agent.format(url);
     let files = agent.config_files(env);
+    if agent.manual() && action == Action::Connect {
+        return manual_connect(agent, url, &format, &files);
+    }
     let mut notes = Vec::new();
     let mut backups = Vec::new();
 
@@ -673,7 +842,7 @@ pub fn apply(
         let state = fs::read_to_string(file)
             .ok()
             .map(|text| entry_state(&format, &text, url));
-        match cli_step(agent, action, url, file, state, dry_run, run) {
+        match cli_step(agent, action, url, file, state, options, run) {
             Ok(report) => return report,
             Err((failure, made)) => {
                 notes.push(failure);
@@ -682,11 +851,85 @@ pub fn apply(
         }
     }
 
-    let mut report = edit_files(agent, action, url, &format, &files, dry_run);
+    let mut report = edit_files(agent, action, url, &format, &files, options);
     notes.append(&mut report.notes);
     report.notes = notes;
     backups.append(&mut report.backups);
     report.backups = backups;
+    report
+}
+
+/// [`apply`] for each of `agents`, in order.
+pub fn apply_all(
+    agents: &[McpAgent],
+    action: Action,
+    url: &str,
+    env: &McpEnv,
+    options: ApplyOptions,
+    run: &mut Runner<'_>,
+) -> Vec<AgentReport> {
+    agents
+        .iter()
+        .map(|agent| apply(*agent, action, url, env, options, run))
+        .collect()
+}
+
+/// The entry as the person would paste it into the agent's MCP file.
+fn snippet(format: &Format) -> Option<String> {
+    let Format::Json { parent, entry } = format else {
+        return None;
+    };
+    let entry: serde_json::Map<String, Value> = entry
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.clone()))
+        .collect();
+    serde_json::to_string_pretty(&json!({ *parent: { SERVER_NAME: entry } })).ok()
+}
+
+/// `connect` for an agent whose file Autter does not write: say whether the
+/// person has already added the entry, and print it when they have not.
+fn manual_connect(agent: McpAgent, url: &str, format: &Format, files: &[PathBuf]) -> AgentReport {
+    let mut report = AgentReport::new(agent, Status::Manual);
+    let mut found_ours = false;
+    let mut found_other = false;
+    for file in files {
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        match entry_state(format, &text, url) {
+            Ok(EntryState::Absent) => {}
+            Ok(EntryState::Same | EntryState::Different) => {
+                found_ours = true;
+                report.via.push(file.display().to_string());
+            }
+            Ok(EntryState::OtherUrl) => {
+                found_other = true;
+                report
+                    .notes
+                    .push(other_url_note(file, "edit the file to change it"));
+            }
+            Err(error) => report
+                .notes
+                .push(format!("{}: {error}; left unchanged", file.display())),
+        }
+    }
+    if found_other {
+        report.status = Status::NeedsAttention;
+    } else if found_ours {
+        report.status = Status::AlreadyConnected;
+        report.notes.push(agent.sign_in_hint().to_string());
+    } else {
+        report.notes.push(format!(
+            "autter does not write {}'s MCP file: its format could not be confirmed",
+            agent.name()
+        ));
+        if let Some(file) = files.first() {
+            report
+                .notes
+                .push(format!("add this to {} yourself:", file.display()));
+        }
+        report.snippet = snippet(format);
+    }
     report
 }
 
@@ -698,7 +941,7 @@ fn cli_step(
     url: &str,
     file: &Path,
     state: Option<Result<EntryState, String>>,
-    dry_run: bool,
+    options: ApplyOptions,
     run: &mut Runner<'_>,
 ) -> Result<AgentReport, (String, Vec<PathBuf>)> {
     let (Some(add), Some(remove)) = (agent.cli_add(url), agent.cli_remove()) else {
@@ -722,15 +965,20 @@ fn cli_step(
             report.via.push(file.display().to_string());
             return Ok(report);
         }
+        (Action::Connect, EntryState::OtherUrl) if !options.force => {
+            let mut report = AgentReport::new(agent, Status::NeedsAttention);
+            report.notes.push(other_url_note(file, FORCE_HINT));
+            return Ok(report);
+        }
         (Action::Connect, EntryState::Absent) => vec![add],
-        (Action::Connect, EntryState::Different) => vec![remove, add],
+        (Action::Connect, EntryState::Different | EntryState::OtherUrl) => vec![remove, add],
         (Action::Disconnect, _) => vec![remove],
     };
     let (done, planned) = match action {
         Action::Connect => (Status::Connected, Status::WouldConnect),
         Action::Disconnect => (Status::Disconnected, Status::WouldDisconnect),
     };
-    if dry_run {
+    if options.dry_run {
         let mut report = AgentReport::new(agent, planned);
         report.via = commands
             .iter()
@@ -779,10 +1027,12 @@ fn edit_files(
     url: &str,
     format: &Format,
     files: &[PathBuf],
-    dry_run: bool,
+    options: ApplyOptions,
 ) -> AgentReport {
+    let dry_run = options.dry_run;
     let mut report = AgentReport::new(agent, Status::NotConnected);
     let mut changed = false;
+    let mut needs_attention = false;
     let mut diffs = Vec::new();
     for file in files {
         let text = match fs::read_to_string(file) {
@@ -799,6 +1049,14 @@ fn edit_files(
                 continue;
             }
         };
+        if action == Action::Connect
+            && !options.force
+            && entry_state(format, &text, url) == Ok(EntryState::OtherUrl)
+        {
+            needs_attention = true;
+            report.notes.push(other_url_note(file, FORCE_HINT));
+            continue;
+        }
         let new_text = match edited(format, action, &text, url) {
             Ok(Some(new_text)) => new_text,
             Ok(None) => {
@@ -831,6 +1089,13 @@ fn edit_files(
     if report.status == Status::Failed {
         return report;
     }
+    if !diffs.is_empty() {
+        report.diff = Some(diffs.join("\n"));
+    }
+    if needs_attention {
+        report.status = Status::NeedsAttention;
+        return report;
+    }
     report.status = match (action, changed, dry_run) {
         (Action::Connect, true, false) => Status::Connected,
         (Action::Connect, true, true) => Status::WouldConnect,
@@ -842,10 +1107,140 @@ fn edit_files(
     if action == Action::Connect && !dry_run {
         report.notes.push(agent.sign_in_hint().to_string());
     }
-    if !diffs.is_empty() {
-        report.diff = Some(diffs.join("\n"));
-    }
     report
+}
+
+/// How an agent's `autter` entry authenticates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAuth {
+    /// Only the URL: the agent signs the person in with OAuth.
+    Oauth,
+    /// The entry carries an authorization header (or names a token variable).
+    Token,
+}
+
+/// What `autter mcp status` says about one agent. Read from the agent's
+/// files; nothing is run or written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentStatus {
+    pub agent: &'static str,
+    pub name: &'static str,
+    pub installed: bool,
+    /// An `autter` entry is in the agent's user-level MCP configuration.
+    pub registered: bool,
+    /// Every `autter` entry found points at this CLI's MCP URL.
+    pub url_matches: bool,
+    /// None when not registered.
+    pub auth: Option<McpAuth>,
+    /// `connect` prints the entry for this agent instead of writing it.
+    pub manual: bool,
+    /// How the person signs in to Autter from this agent.
+    pub sign_in: &'static str,
+    /// The files that hold an `autter` entry.
+    pub files: Vec<PathBuf>,
+    /// Files that could not be read or parsed, with why.
+    pub problems: Vec<String>,
+}
+
+/// `(points at url, carries a token)` for the `autter` entry in `text`.
+fn inspect_entry(format: &Format, text: &str, url: &str) -> Result<Option<(bool, bool)>, String> {
+    match format {
+        Format::Json { parent, .. } => Ok(json_entry(text, parent, SERVER_NAME)?.map(|entry| {
+            (
+                json_entry_url(&entry).is_some_and(|found| same_url(found, url)),
+                has_authorization(entry.get("headers")),
+            )
+        })),
+        Format::Toml => {
+            let doc = parse_toml(text)?;
+            let Some(entry) = doc
+                .get("mcp_servers")
+                .and_then(|item| item.as_table_like())
+                .and_then(|servers| servers.get(SERVER_NAME))
+                .and_then(|entry| entry.as_table_like())
+            else {
+                return Ok(None);
+            };
+            let matches = entry
+                .get("url")
+                .and_then(|u| u.as_str())
+                .is_some_and(|found| same_url(found, url));
+            let header_table = |name: &str| {
+                entry
+                    .get(name)
+                    .and_then(|item| item.as_table_like())
+                    .is_some_and(|headers| {
+                        headers
+                            .iter()
+                            .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+                    })
+            };
+            let token = entry.get("bearer_token_env_var").is_some()
+                || header_table("http_headers")
+                || header_table("env_http_headers");
+            Ok(Some((matches, token)))
+        }
+    }
+}
+
+/// Whether `agent` is installed and has Autter's MCP server registered, from
+/// its user-level files alone. Read-only: no agent CLI runs, nothing is
+/// written, and no value from the entry (URL, header) is returned.
+pub fn status(agent: McpAgent, url: &str, env: &McpEnv) -> AgentStatus {
+    let mut status = AgentStatus {
+        agent: agent.id(),
+        name: agent.name(),
+        installed: agent.installed(env),
+        registered: false,
+        url_matches: false,
+        auth: None,
+        manual: agent.manual(),
+        sign_in: agent.sign_in_hint(),
+        files: Vec::new(),
+        problems: Vec::new(),
+    };
+    if !status.installed {
+        return status;
+    }
+    let format = agent.format(url);
+    let mut all_match = true;
+    let mut token = false;
+    for file in agent.config_files(env) {
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                status.problems.push(format!("{}: {error}", file.display()));
+                continue;
+            }
+        };
+        match inspect_entry(&format, &text, url) {
+            Ok(Some((matches, has_token))) => {
+                all_match &= matches;
+                token |= has_token;
+                status.files.push(file);
+            }
+            Ok(None) => {}
+            Err(error) => status.problems.push(format!("{}: {error}", file.display())),
+        }
+    }
+    status.registered = !status.files.is_empty();
+    status.url_matches = status.registered && all_match;
+    status.auth = status.registered.then_some(if token {
+        McpAuth::Token
+    } else {
+        McpAuth::Oauth
+    });
+    status
+}
+
+/// [`status`] for each of `agents`, in order.
+pub fn status_all(agents: &[McpAgent], url: &str, env: &McpEnv) -> Vec<AgentStatus> {
+    agents
+        .iter()
+        .map(|agent| status(*agent, url, env))
+        .collect()
 }
 
 /// `<api base>/mcp`: the MCP server lives on the same host as the API the CLI calls.
@@ -873,6 +1268,9 @@ mod tests {
             claude_json: home.join(".claude.json"),
             vscode_user_dir: home.join("vscode-user"),
             opencode_dir: home.join(".config").join("opencode"),
+            copilot_dir: home.join(".copilot"),
+            zed_dir: home.join(".config").join("zed"),
+            devin_dir: home.join(".config").join("devin"),
             on_path: |_| false,
             editor_installed: |_| false,
         }
@@ -883,11 +1281,25 @@ mod tests {
     }
 
     fn connect(agent: McpAgent, env: &McpEnv) -> AgentReport {
-        apply(agent, Action::Connect, URL, env, false, &mut no_cli)
+        apply(
+            agent,
+            Action::Connect,
+            URL,
+            env,
+            ApplyOptions::default(),
+            &mut no_cli,
+        )
     }
 
     fn disconnect(agent: McpAgent, env: &McpEnv) -> AgentReport {
-        apply(agent, Action::Disconnect, URL, env, false, &mut no_cli)
+        apply(
+            agent,
+            Action::Disconnect,
+            URL,
+            env,
+            ApplyOptions::default(),
+            &mut no_cli,
+        )
     }
 
     fn read_json(path: &Path) -> Value {
@@ -913,7 +1325,9 @@ mod tests {
         assert_eq!(McpAgent::parse("Claude-Code"), Some(McpAgent::ClaudeCode));
         assert_eq!(McpAgent::parse("code"), Some(McpAgent::VsCode));
         assert_eq!(McpAgent::parse("gemini-cli"), Some(McpAgent::Gemini));
-        assert_eq!(McpAgent::parse("windsurf"), None);
+        assert_eq!(McpAgent::parse("windsurf"), Some(McpAgent::Windsurf));
+        assert_eq!(McpAgent::parse("copilot-cli"), Some(McpAgent::Copilot));
+        assert_eq!(McpAgent::parse("jetbrains"), None);
         for agent in McpAgent::ALL {
             assert_eq!(McpAgent::parse(agent.id()), Some(agent));
         }
@@ -998,7 +1412,7 @@ mod tests {
             Action::Connect,
             URL,
             &env,
-            false,
+            ApplyOptions::default(),
             &mut runner,
         );
         assert_eq!(report.status, Status::Connected);
@@ -1008,12 +1422,24 @@ mod tests {
                 "claude mcp add --transport http --scope user autter {URL}"
             )]
         );
-        // An entry that differs is removed first, then added again.
+        // An entry for another URL is left alone unless forced.
         fs::write(
             home.path().join(".claude.json"),
             r#"{"mcpServers":{"autter":{"type":"http","url":"https://old.example/mcp"}}}"#,
         )
         .unwrap();
+        let report = apply(
+            McpAgent::ClaudeCode,
+            Action::Connect,
+            URL,
+            &env,
+            ApplyOptions::default(),
+            &mut no_cli,
+        );
+        assert_eq!(report.status, Status::NeedsAttention);
+        assert!(report.notes[0].contains("--force"), "{:?}", report.notes);
+        assert!(report.backups.is_empty());
+        // Forced, it is removed first, then added again.
         ran.clear();
         let mut runner = |argv: &[String]| -> Result<(), String> {
             ran.push(argv.join(" "));
@@ -1024,7 +1450,10 @@ mod tests {
             Action::Connect,
             URL,
             &env,
-            false,
+            ApplyOptions {
+                dry_run: false,
+                force: true,
+            },
             &mut runner,
         );
         assert_eq!(report.status, Status::Connected);
@@ -1037,7 +1466,10 @@ mod tests {
             Action::Disconnect,
             URL,
             &env,
-            true,
+            ApplyOptions {
+                dry_run: true,
+                force: false,
+            },
             &mut no_cli,
         );
         assert_eq!(report.status, Status::WouldDisconnect);
@@ -1060,7 +1492,7 @@ mod tests {
             Action::Connect,
             URL,
             &env,
-            false,
+            ApplyOptions::default(),
             &mut runner,
         );
         assert_eq!(report.status, Status::Connected);
@@ -1080,7 +1512,25 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let original = "# my settings\nmodel = \"gpt-5\"\n\n[mcp_servers.docs]\ncommand = \"docs-mcp\" # local\n\n[mcp_servers.autter]\nurl = \"https://old.example/mcp\"\nbearer_token_env_var = \"X\"\n\n[profiles.fast]\nmodel = \"gpt-5-mini\"\n";
         fs::write(&file, original).unwrap();
+        // Another URL: nothing changes until it is forced.
         let report = connect(McpAgent::Codex, &env);
+        assert_eq!(report.status, Status::NeedsAttention);
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(backups_of(&file), 0);
+        let before = status(McpAgent::Codex, URL, &env);
+        assert!(before.registered && !before.url_matches);
+        assert_eq!(before.auth, Some(McpAuth::Token));
+        let report = apply(
+            McpAgent::Codex,
+            Action::Connect,
+            URL,
+            &env,
+            ApplyOptions {
+                dry_run: false,
+                force: true,
+            },
+            &mut no_cli,
+        );
         assert_eq!(report.status, Status::Connected);
         assert_eq!(report.backups.len(), 1);
         let text = fs::read_to_string(&file).unwrap();
@@ -1233,7 +1683,10 @@ mod tests {
             Action::Connect,
             URL,
             &env,
-            true,
+            ApplyOptions {
+                dry_run: true,
+                force: false,
+            },
             &mut no_cli,
         );
         assert_eq!(report.status, Status::WouldConnect);
@@ -1254,5 +1707,202 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "{ \"mcpServers\": [] }");
         fs::write(&file, "{ not json").unwrap();
         assert_eq!(connect(McpAgent::Cursor, &env).status, Status::Failed);
+    }
+
+    #[test]
+    fn copilot_cli_gets_an_http_entry_with_every_tool() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let file = home.path().join(".copilot").join("mcp-config.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let report = connect(McpAgent::Copilot, &env);
+        assert_eq!(report.status, Status::Connected);
+        assert_eq!(report.sign_in, McpAgent::Copilot.sign_in_hint());
+        assert_eq!(
+            read_json(&file),
+            json!({ "mcpServers": { "autter": { "type": "http", "url": URL, "tools": ["*"] } } })
+        );
+        assert_eq!(
+            connect(McpAgent::Copilot, &env).status,
+            Status::AlreadyConnected
+        );
+        assert_eq!(
+            disconnect(McpAgent::Copilot, &env).status,
+            Status::Disconnected
+        );
+        assert_eq!(read_json(&file), json!({ "mcpServers": {} }));
+    }
+
+    #[test]
+    fn zed_gets_a_context_server_in_its_settings() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let file = home
+            .path()
+            .join(".config")
+            .join("zed")
+            .join("settings.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original =
+            "// Zed settings\n{\n  \"theme\": \"One Dark\", // mine\n  \"vim_mode\": true,\n}\n";
+        fs::write(&file, original).unwrap();
+        let report = connect(McpAgent::Zed, &env);
+        assert_eq!(report.status, Status::Connected, "{:?}", report.notes);
+        assert_eq!(report.backups.len(), 1);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("// Zed settings\n{\n  \"theme\": \"One Dark\", // mine\n"));
+        let value = read_json(&file);
+        assert_eq!(value["context_servers"]["autter"], json!({ "url": URL }));
+        assert_eq!(value["vim_mode"], true);
+        assert_eq!(
+            connect(McpAgent::Zed, &env).status,
+            Status::AlreadyConnected
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(disconnect(McpAgent::Zed, &env).status, Status::Disconnected);
+        assert!(read_json(&file)["context_servers"].get("autter").is_none());
+    }
+
+    #[test]
+    fn windsurf_is_never_written_and_gets_the_entry_to_paste() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let dir = home.path().join(".codeium").join("windsurf");
+        fs::create_dir_all(&dir).unwrap();
+        let report = connect(McpAgent::Windsurf, &env);
+        assert_eq!(report.status, Status::Manual);
+        let snippet: Value = serde_json::from_str(report.snippet.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            snippet,
+            json!({ "mcpServers": { "autter": { "serverUrl": URL } } })
+        );
+        assert!(!dir.join("mcp_config.json").exists());
+        assert!(!env.devin_dir.exists());
+        // Added by hand, under either key, in either file: connected.
+        fs::create_dir_all(&env.devin_dir).unwrap();
+        let devin = env.devin_dir.join("mcp_config.json");
+        let by_hand = format!(
+            "{{ \"mcpServers\": {{ \"autter\": {{ \"url\": \"{URL}\", \"transport\": \"http\" }} }} }}"
+        );
+        fs::write(&devin, &by_hand).unwrap();
+        let report = connect(McpAgent::Windsurf, &env);
+        assert_eq!(report.status, Status::AlreadyConnected);
+        assert!(report.snippet.is_none());
+        assert_eq!(fs::read_to_string(&devin).unwrap(), by_hand);
+        let found = status(McpAgent::Windsurf, URL, &env);
+        assert!(found.manual && found.registered && found.url_matches);
+        assert_eq!(found.files, vec![devin.clone()]);
+        // Disconnect only removes the `autter` key, so it is safe here too.
+        assert_eq!(
+            disconnect(McpAgent::Windsurf, &env).status,
+            Status::Disconnected
+        );
+        assert_eq!(read_json(&devin), json!({ "mcpServers": {} }));
+    }
+
+    #[test]
+    fn an_entry_for_another_url_needs_attention_until_forced() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let file = home.path().join(".cursor").join("mcp.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original =
+            "{ \"mcpServers\": { \"autter\": { \"url\": \"https://old.example/mcp\" } } }\n";
+        fs::write(&file, original).unwrap();
+        let report = connect(McpAgent::Cursor, &env);
+        assert_eq!(report.status, Status::NeedsAttention);
+        assert!(report.notes[0].contains("--force"), "{:?}", report.notes);
+        // The other URL is never repeated.
+        assert!(!format!("{report:?}").contains("old.example"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(backups_of(&file), 0);
+        let forced = ApplyOptions {
+            dry_run: true,
+            force: true,
+        };
+        let report = apply(
+            McpAgent::Cursor,
+            Action::Connect,
+            URL,
+            &env,
+            forced,
+            &mut no_cli,
+        );
+        assert_eq!(report.status, Status::WouldConnect);
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        let forced = ApplyOptions {
+            dry_run: false,
+            force: true,
+        };
+        let report = apply(
+            McpAgent::Cursor,
+            Action::Connect,
+            URL,
+            &env,
+            forced,
+            &mut no_cli,
+        );
+        assert_eq!(report.status, Status::Connected);
+        assert_eq!(backups_of(&file), 1);
+        assert_eq!(read_json(&file)["mcpServers"]["autter"]["url"], URL);
+    }
+
+    #[test]
+    fn status_reads_each_agent_and_changes_nothing() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        // Nothing installed.
+        for found in status_all(&McpAgent::ALL, URL, &env) {
+            assert!(!found.installed && !found.registered, "{}", found.name);
+            assert_eq!(found.auth, None);
+        }
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+
+        // Installed, not registered.
+        let cursor = home.path().join(".cursor").join("mcp.json");
+        fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        let found = status(McpAgent::Cursor, URL, &env);
+        assert!(found.installed && !found.registered && !found.url_matches);
+        assert!(!cursor.exists());
+
+        // Registered by `connect`: OAuth.
+        connect(McpAgent::Cursor, &env);
+        let found = status(McpAgent::Cursor, URL, &env);
+        assert!(found.registered && found.url_matches);
+        assert_eq!(found.auth, Some(McpAuth::Oauth));
+        assert_eq!(found.files, vec![cursor.clone()]);
+        assert_eq!(found.sign_in, McpAgent::Cursor.sign_in_hint());
+
+        // A bearer header: token. The header's value is never reported.
+        let with_token = format!(
+            "{{ \"mcpServers\": {{ \"autter\": {{ \"url\": \"{URL}/\", \"headers\": {{ \"authorization\": \"Bearer secret-value\" }} }} }} }}"
+        );
+        fs::write(&cursor, &with_token).unwrap();
+        let found = status(McpAgent::Cursor, URL, &env);
+        assert!(found.registered && found.url_matches);
+        assert_eq!(found.auth, Some(McpAuth::Token));
+        assert!(!serde_json::to_string(&found).unwrap().contains("secret"));
+        assert_eq!(fs::read_to_string(&cursor).unwrap(), with_token);
+
+        // Another URL.
+        fs::write(
+            &cursor,
+            "{ \"mcpServers\": { \"autter\": { \"url\": \"https://old.example/mcp\" } } }",
+        )
+        .unwrap();
+        let found = status(McpAgent::Cursor, URL, &env);
+        assert!(found.registered && !found.url_matches);
+        assert!(
+            !serde_json::to_string(&found)
+                .unwrap()
+                .contains("old.example")
+        );
+
+        // A file that does not parse is a problem, not a registration.
+        fs::write(&cursor, "{ not json").unwrap();
+        let found = status(McpAgent::Cursor, URL, &env);
+        assert!(found.installed && !found.registered);
+        assert_eq!(found.problems.len(), 1);
+        assert_eq!(fs::read_to_string(&cursor).unwrap(), "{ not json");
     }
 }

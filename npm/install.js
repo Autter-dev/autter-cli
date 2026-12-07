@@ -682,6 +682,7 @@ async function main({ ensure = ensureBinary } = {}) {
   console.log('');
   console.log(`autter installed at ${result.bin}`);
   console.log("Run 'autter onboard' to finish setup (consent for hooks, git config, and daemon).");
+  console.log("Setting up from a coding agent? It runs 'autter setup begin' instead.");
   console.log("Upgrade later with 'npm install -g @autter/cli@latest'; 'npm update' alone does not upgrade the CLI.");
 }
 
