@@ -68,6 +68,29 @@ pub enum ErrorKind {
     CaptureBroken,
     /// `verify`: a note failed the integrity check.
     IntegrityFailed,
+    /// `setup wait`: the person pressed Deny on the approval page.
+    ApprovalDenied,
+    /// `setup wait`: the sign-in request expired before it was approved.
+    ApprovalExpired,
+    /// `setup wait`: no sign-in request is open on this machine.
+    NoPendingRequest,
+    /// `setup begin`: the server's sign-in link is not on the web app's host.
+    UnexpectedVerificationHost,
+    /// `setup begin` / `setup wait`: this machine points at a non-default
+    /// API or web app, and `--allow-custom-api` was not given.
+    NonDefaultApi,
+    /// The Autter API could not be reached.
+    Network,
+    /// The Autter API is refusing requests from this network for now.
+    RateLimited,
+    /// `setup apply` without `--yes`: the person has not agreed yet.
+    ConsentRequired,
+    /// The Autter server does not have what this command needs.
+    ServerTooOld,
+    /// The named workspace is not one this account belongs to.
+    WorkspaceNotFound,
+    /// `setup apply`: a step failed; the document's `steps` say which.
+    StepFailed,
     /// Anything else that went wrong at runtime.
     Runtime,
 }
@@ -86,13 +109,26 @@ impl ErrorKind {
             ErrorKind::NothingCaptured => "nothing_captured",
             ErrorKind::CaptureBroken => "capture_broken",
             ErrorKind::IntegrityFailed => "integrity_failed",
+            ErrorKind::ApprovalDenied => "approval_denied",
+            ErrorKind::ApprovalExpired => "approval_expired",
+            ErrorKind::NoPendingRequest => "no_pending_request",
+            ErrorKind::UnexpectedVerificationHost => "unexpected_verification_host",
+            ErrorKind::NonDefaultApi => "non_default_api",
+            ErrorKind::Network => "network",
+            ErrorKind::RateLimited => "rate_limited",
+            ErrorKind::ConsentRequired => "consent_required",
+            ErrorKind::ServerTooOld => "server_too_old",
+            ErrorKind::WorkspaceNotFound => "workspace_not_found",
+            ErrorKind::StepFailed => "step_failed",
             ErrorKind::Runtime => "runtime_error",
         }
     }
 
     pub fn exit_code(self) -> i32 {
         match self {
-            ErrorKind::Usage | ErrorKind::NotARepository => super::EXIT_USAGE_ERROR,
+            ErrorKind::Usage | ErrorKind::NotARepository | ErrorKind::ConsentRequired => {
+                super::EXIT_USAGE_ERROR
+            }
             ErrorKind::NothingCaptured => EXIT_NOTHING_CAPTURED,
             ErrorKind::CaptureBroken => EXIT_CAPTURE_BROKEN,
             ErrorKind::IntegrityFailed => EXIT_INTEGRITY_FAILED,
@@ -102,6 +138,16 @@ impl ErrorKind {
             | ErrorKind::NotSignedIn
             | ErrorKind::SyncUnhealthy
             | ErrorKind::CheckFailed
+            | ErrorKind::ApprovalDenied
+            | ErrorKind::ApprovalExpired
+            | ErrorKind::NoPendingRequest
+            | ErrorKind::UnexpectedVerificationHost
+            | ErrorKind::NonDefaultApi
+            | ErrorKind::Network
+            | ErrorKind::RateLimited
+            | ErrorKind::ServerTooOld
+            | ErrorKind::WorkspaceNotFound
+            | ErrorKind::StepFailed
             | ErrorKind::Runtime => super::EXIT_RUNTIME_ERROR,
         }
     }

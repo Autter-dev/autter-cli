@@ -90,7 +90,9 @@ fn context_paths_must_be_inside_the_repository() {
 fn mcp_rejects_bad_usage() {
     let repo = repo_with_remote();
     let output = command_error(&repo, &["mcp"]);
-    assert!(output.contains("connect or disconnect"), "{output}");
-    let output = command_error(&repo, &["mcp", "connect", "--agent", "windsurf"]);
-    assert!(output.contains("unknown agent windsurf"), "{output}");
+    assert!(output.contains("connect, disconnect or status"), "{output}");
+    let output = command_error(&repo, &["mcp", "connect", "--agent", "jetbrains"]);
+    assert!(output.contains("unknown agent jetbrains"), "{output}");
+    let output = command_error(&repo, &["mcp", "status", "--dry-run"]);
+    assert!(output.contains("changes nothing"), "{output}");
 }

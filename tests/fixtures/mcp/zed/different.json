@@ -1,0 +1,8 @@
+{
+  "context_servers": {
+    "autter": {
+      "url": "https://staging.example.test/mcp"
+    }
+  },
+  "theme": "One Dark"
+}

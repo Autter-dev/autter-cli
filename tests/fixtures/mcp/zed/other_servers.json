@@ -1,0 +1,15 @@
+{
+  "theme": "One Dark",
+  "context_servers": {
+    "local-tool": {
+      "command": "some-mcp",
+      "args": ["--stdio"],
+      "env": {}
+    },
+    "remote-tool": {
+      "url": "https://mcp.example.test/mcp",
+      "headers": { "Authorization": "Bearer placeholder" }
+    }
+  },
+  "vim_mode": true
+}

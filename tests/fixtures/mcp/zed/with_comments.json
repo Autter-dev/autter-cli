@@ -1,0 +1,18 @@
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+{
+  "ui_font_size": 16, // a little larger
+  "buffer_font_size": 15,
+  /* agent servers */
+  "context_servers": {
+    // docs lookup
+    "docs": { "url": "https://docs.example.test/mcp" },
+  },
+  "theme": {
+    "mode": "system",
+    "light": "One Light",
+    "dark": "One Dark",
+  },
+}

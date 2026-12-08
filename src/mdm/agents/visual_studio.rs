@@ -236,8 +236,8 @@ fn find_visual_studio_windows() -> Vec<VsInstallation> {
         }
     };
 
-    let output = match std::process::Command::new(&vswhere)
-        .args([
+    let output =
+        match crate::process_timeout::output_bounded(std::process::Command::new(&vswhere).args([
             "-all",
             "-format",
             "json",
@@ -247,15 +247,13 @@ fn find_visual_studio_windows() -> Vec<VsInstallation> {
             "installationVersion",
             "-property",
             "instanceId",
-        ])
-        .output()
-    {
-        Ok(out) if out.status.success() => out,
-        _ => {
-            tracing::debug!("Visual Studio: vswhere.exe failed");
-            return Vec::new();
-        }
-    };
+        ])) {
+            Ok(out) if out.status.success() => out,
+            _ => {
+                tracing::debug!("Visual Studio: vswhere.exe failed");
+                return Vec::new();
+            }
+        };
 
     let json_str = String::from_utf8_lossy(&output.stdout);
     let entries: Vec<serde_json::Value> = match serde_json::from_str(&json_str) {

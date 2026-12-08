@@ -77,6 +77,33 @@ Three things about the npm route:
 - **If install scripts are blocked** (`--ignore-scripts`, pnpm, npm settings that skip them), the binary is not downloaded during `npm install`. It downloads the first time you run `autter`, so no extra flag is needed.
 - **npm picks the version.** Upgrade with `npm install -g @autter/cli@latest`, or install `@autter/cli@<version>` to stay on one release. The background service does not replace an npm-installed binary by itself; when a new release is out, autter says so once and names that npm command, and `autter upgrade` prints it instead of installing. `npm update` alone does not upgrade the CLI, because the package only bootstraps the binary. Installing with the shell or PowerShell installer afterwards hands updates back to autter.
 
+### Install only (for coding agents and scripts)
+
+Install only puts the binary in place and stops. It does not sign in, does not run `autter onboard` and asks no questions. The last line it prints is `autter <version> installed at <path>`. It is what a coding agent runs before `autter setup begin` (see [Let your coding agent set up Autter](README.md#let-your-coding-agent-set-up-autter)).
+
+macOS, Linux and WSL, with the flag or the environment variable:
+
+```bash
+curl -fsSL https://api.autter.dev/install.sh | bash -s -- --install-only
+curl -fsSL https://api.autter.dev/install.sh | AUTTER_INSTALL_ONLY=1 bash
+```
+
+Windows. `irm | iex` cannot pass arguments, so set the environment variable first, or ask for the script with `?install_only=1`, which sets it for you:
+
+```powershell
+$env:AUTTER_INSTALL_ONLY = '1'
+irm https://api.autter.dev/install.ps1 | iex
+Remove-Item Env:\AUTTER_INSTALL_ONLY
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm 'https://api.autter.dev/install.ps1?install_only=1')"
+```
+
+npm installs only the binary already, so `npm install -g @autter/cli` needs no flag.
+
+Afterwards nothing is set up yet: no hooks, no git settings, no background service, no sign-in. Continue with `autter setup begin` (from a coding agent) or `autter onboard`.
+
 > **Git Bash is not WSL.** The bash installer only runs on macOS, Linux, and WSL; in Git Bash it exits with instructions instead of installing. Use the Windows command above (it also works from Git Bash), and install Autter in the environment where your coding agents run — agents inside WSL need the WSL install.
 
 Signed in to the Autter dashboard? [**Settings → CLI setup**](https://app.autter.dev/cli/install) generates a single-use command that runs this same installer and signs the machine in automatically.

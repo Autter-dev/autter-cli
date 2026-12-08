@@ -1,0 +1,32 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Zed, case)"
+---
+status before: installed=true registered=false url_matches=false auth=None
+connect: connected
+  via: ~/.config/zed/settings.json
+  backups: 1
+  note: Zed asks you to sign in to Autter the first time it connects
+status after: registered=true url_matches=true auth=Some(Oauth)
+file after:
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+{
+  "ui_font_size": 16, // a little larger
+  "buffer_font_size": 15,
+  /* agent servers */
+  "context_servers": {
+    // docs lookup
+    "docs": { "url": "https://docs.example.test/mcp" },
+    "autter": {
+      "url": "https://api.autter.dev/mcp",
+    },
+  },
+  "theme": {
+    "mode": "system",
+    "light": "One Light",
+    "dark": "One Dark",
+  },
+}

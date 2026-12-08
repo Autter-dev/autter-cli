@@ -88,11 +88,30 @@ impl CredentialBackend for KeyringBackend {
 /// File-based credential storage as fallback
 pub struct FileBackend {
     path: PathBuf,
+    /// See [`FileBackend::restricted_before_write`].
+    #[cfg_attr(not(windows), allow(dead_code))]
+    restrict_first: bool,
 }
 
 impl FileBackend {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            restrict_first: false,
+        }
+    }
+
+    /// A file that is owner-only before the value is written to it, on every
+    /// platform. [`FileBackend::new`] does that on Unix (the file is created
+    /// with mode 0600); on Windows it writes the value and then replaces the
+    /// ACL the file inherited, which leaves a moment in which the value is
+    /// readable under the inherited one. Here the file is created empty,
+    /// restricted, and only then written.
+    pub fn restricted_before_write(path: PathBuf) -> Self {
+        Self {
+            path,
+            restrict_first: true,
+        }
     }
 
     /// An error for a failed read, write or remove that names the file. The
@@ -166,6 +185,29 @@ impl CredentialBackend for FileBackend {
                 .map_err(|e| self.io_error("write", &e))?;
             file.write_all(value.as_bytes())
                 .map_err(|e| self.io_error("write", &e))?;
+        }
+
+        #[cfg(windows)]
+        if self.restrict_first {
+            use std::io::Write;
+            // Empty first, so the ACL is in place before there is anything
+            // to read.
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&self.path)
+                .map_err(|e| self.io_error("write", &e))?;
+            Self::set_file_protection(&self.path)?;
+            // Opened, not created again: the ACL stays, and a hidden file
+            // can be opened for writing.
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .map_err(|e| self.io_error("write", &e))?;
+            file.write_all(value.as_bytes())
+                .map_err(|e| self.io_error("write", &e))?;
+            return Ok(());
         }
 
         #[cfg(not(unix))]

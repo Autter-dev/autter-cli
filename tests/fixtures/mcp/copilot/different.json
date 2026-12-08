@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "autter": {
+      "type": "http",
+      "url": "https://staging.example.test/mcp",
+      "tools": ["*"]
+    }
+  }
+}

@@ -25,9 +25,17 @@ pub fn build_agent(timeout_secs: Option<u64>) -> ureq::Agent {
 pub struct Response {
     pub status_code: u16,
     body: Vec<u8>,
+    /// The `Retry-After` header, when it is a number of seconds.
+    retry_after_secs: Option<u64>,
 }
 
 impl Response {
+    /// How many seconds the server asked the client to wait before the next
+    /// request (`Retry-After`). None when it sent no such header, or a date.
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        self.retry_after_secs
+    }
+
     pub fn as_str(&self) -> Result<&str, std::str::Utf8Error> {
         std::str::from_utf8(&self.body)
     }
@@ -43,12 +51,19 @@ impl Response {
 
 fn read_ureq_response(response: ureq::Response) -> Result<Response, String> {
     let status_code = response.status();
+    let retry_after_secs = response
+        .header("Retry-After")
+        .and_then(|value| value.trim().parse::<u64>().ok());
     let mut body = Vec::new();
     response
         .into_reader()
         .read_to_end(&mut body)
         .map_err(|e| format!("Failed to read response body: {}", e))?;
-    Ok(Response { status_code, body })
+    Ok(Response {
+        status_code,
+        body,
+        retry_after_secs,
+    })
 }
 
 /// Execute a ureq request, normalizing errors so that HTTP error status codes

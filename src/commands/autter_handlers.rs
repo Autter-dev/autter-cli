@@ -157,8 +157,14 @@ pub fn handle_autter(args: &[String]) {
             | "tests"
             | "context"
             | "mcp"
+            | "org"
+            | "connect"
     ) || (args[0] == "lineage"
-        && commands::lineage::blame_why_args(&args[1..]).is_none());
+        && commands::lineage::blame_why_args(&args[1..]).is_none())
+        // `setup begin|wait|apply|status`: a coding agent signs the person in
+        // and sets Autter up before any background service exists. Bare
+        // `setup` is `onboard`.
+        || (args[0] == "setup" && commands::setup::handles(&args[1..]));
     // A help request never needs the background service: `stats --help` used
     // to fail when it was unreachable while `--help stats` worked.
     let needs_daemon = !help_requested && !works_without_daemon;
@@ -229,6 +235,8 @@ pub fn handle_autter(args: &[String]) {
         "tests" => commands::generated_tests::handle(&args[1..]),
         "context" => commands::context::handle(&args[1..]),
         "mcp" => commands::mcp::handle(&args[1..]),
+        "org" => commands::org::handle(&args[1..]),
+        "connect" => commands::connect::handle(&args[1..]),
         "help" | "--help" | "-h" => {
             match args.get(1) {
                 Some(cmd) => commands::arg_parser::print_command_help(cmd),
@@ -410,6 +418,9 @@ pub fn handle_autter(args: &[String]) {
         "flush-metrics-db" => {
             commands::flush_metrics_db::handle_flush_metrics_db(&args[1..]);
         }
+        "setup" if commands::setup::handles(&args[1..]) => {
+            commands::setup::handle_setup(&args[1..]);
+        }
         "onboard" | "onboarding" | "setup" => {
             commands::onboard::handle_onboard(&args[1..]);
         }
@@ -487,6 +498,7 @@ const AUTTER_COMMANDS: &[&str] = &[
     "checkpoint",
     "ci",
     "config",
+    "connect",
     "context",
     "d",
     "daemon",
@@ -519,6 +531,7 @@ const AUTTER_COMMANDS: &[&str] = &[
     "notes",
     "onboard",
     "onboarding",
+    "org",
     "personal-dashboard",
     "personal_dashboard",
     "push-authorship-notes",

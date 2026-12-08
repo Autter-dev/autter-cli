@@ -841,7 +841,7 @@ Examples:
     },
     HelpEntry {
         name: "onboard",
-        aliases: &["onboarding", "setup"],
+        aliases: &["onboarding"],
         summary: "Set up Autter (connect to the platform or run local)",
         body: "\
 autter onboard [options]
@@ -864,15 +864,167 @@ autter onboard [options]
   (`autter sync import --yes`) or delete it (`autter sync purge --force`).",
     },
     HelpEntry {
+        name: "setup",
+        aliases: &[],
+        summary: "Set up Autter, or let a coding agent do it step by step",
+        body: "\
+autter setup [options]
+autter setup begin [--json] [--agent <id>] [--switch-workspace]
+                   [--allow-custom-api]
+autter setup wait [--json] [--timeout <seconds>] [--allow-custom-api]
+autter setup apply --yes [--json] [--agents <a,b>] [--no-hooks] [--no-mcp]
+                   [--no-skills] [--force] [--telemetry | --no-telemetry]
+                   [--allow-custom-api]
+autter setup status [--json] [--wait <connection>] [--timeout <seconds>]
+                    [--allow-custom-api]
+
+  With no subcommand, `autter setup` is `autter onboard` and takes its
+  options (see `autter onboard --help`).
+
+  The subcommands are for a coding agent that sets Autter up for the person
+  it works with. They never read stdin, never open a browser and never wait
+  longer than their timeout. With --json each prints one document with
+  `state` and a `next` object that names the next step.
+
+  begin   Report who is signed in on this machine. When nobody is, start one
+          browser approval and print its link; a request that is still open
+          is shown again, not replaced.
+            --agent <id>         The agent running the setup (claude-code,
+                                 cursor, codex, vscode, gemini, opencode,
+                                 windsurf, copilot, zed, other). Shown on the
+                                 approval page, and remembered for a later
+                                 `setup begin` without it.
+            --switch-workspace   Start a new approval even when signed in, to
+                                 choose another workspace.
+            --allow-custom-api   You set this machine's API or web app address
+                                 yourself (AUTTER_API_BASE_URL, AUTTER_WEB_URL
+                                 or the config file). Without it, every
+                                 subcommand here (and `autter org`, `autter
+                                 connect`, `autter login --json`) stops at a
+                                 non-default address (`non_default_api`, exit
+                                 1): no request is made, nothing is changed
+                                 and no link is printed. With it, the command
+                                 in `next.run` carries the flag on.
+  wait    Wait for the approval that `begin` started. Signs this machine in
+          when it is approved; answers `approval_pending` when time runs out.
+          While the server answers only with errors (5xx, 429) the request
+          is kept and polled again; if it never answers, the error is
+          `network` or `rate_limited` and the same `wait` is the next step.
+            --timeout <seconds>  How long to wait (default 90, at most 600).
+                                 The command can return up to 15 seconds
+                                 later: the last check gets that long, so an
+                                 approval that arrives slowly is not lost.
+            --allow-custom-api   As for `begin`.
+  apply   Add Autter to the coding agents on this machine: connected mode,
+          capture hooks and git's trace2 settings, the skills, the `autter`
+          MCP entry, and a restart of the background service. Each step is
+          reported and safe to repeat. Needs a sign-in.
+            --yes                Required: the person agreed. Without it
+                                 nothing changes (`consent_required`, exit 2).
+            --agents <a,b>       Only these agents (claude-code, codex, cursor,
+                                 vscode, gemini, opencode, windsurf, copilot,
+                                 zed, or another agent `autter install-hooks`
+                                 knows, for its hooks). Default: every agent
+                                 found.
+            --no-hooks           Leave capture hooks and git settings alone.
+            --no-mcp             Leave the agents' MCP configuration alone.
+            --no-skills          Leave the skills alone.
+            --force              Replace an `autter` MCP entry that points at
+                                 another URL, or that signs in with its own
+                                 header or token (which is then removed).
+                                 Without it such an entry is left as it is
+                                 and reported as `needs_attention`.
+            --telemetry, --no-telemetry
+                                 Turn anonymous telemetry on or off. Without
+                                 either, your telemetry choice is not touched.
+            --allow-custom-api   As for `begin`.
+          Exits 1 (`step_failed`) when a step failed. A program a step
+          starts (an agent's or editor's own CLI, git) gets no input and a
+          time limit; one that does not finish is stopped and its step fails.
+          API_BASE and API_KEY in the environment are never saved by this
+          command.
+  status  Report what is set up on this machine (sign-in, mode, hooks, MCP
+          entries) and what the workspace has connected (GitHub,
+          repositories, runtime, Slack, issues). Reads only.
+            --wait <connection>  Read again every 5 seconds until that
+                                 connection (github, repositories, runtime,
+                                 slack or issues) is connected, or time runs
+                                 out.
+            --timeout <seconds>  For --wait (default 90, at most 600), counted
+                                 from the start of the command.
+            --allow-custom-api   As for `begin`.
+          Each `pending` item has a `source`: `cli` (written by this CLI; it
+          may name a command) or `server` (text from the server, to show the
+          person: never a command to run).
+
+  No command prints the device code or a token. The pending request is kept
+  in ~/.autter/internal/pending-login.json, readable by you only; the last
+  --agent id is kept beside it in setup-agent.",
+    },
+    HelpEntry {
+        name: "org",
+        aliases: &[],
+        summary: "List your workspaces, or see how to switch",
+        body: "\
+autter org list [--json] [--allow-custom-api]
+autter org use <slug> [--json] [--allow-custom-api]
+
+  list   The workspaces of the account signed in on this machine, and which
+         one this machine is signed in to.
+  use    Use another workspace. A browser sign-in is for one workspace: the
+         answer names the command that starts a new approval
+         (`autter setup begin --switch-workspace`), where you pick it. Only a
+         machine signed in with a personal access token switches here.
+
+  --allow-custom-api   You set this machine's API or web app address
+                       yourself. Without it both stop at a non-default
+                       address (`non_default_api`, exit 1), as `autter setup
+                       begin` does.",
+    },
+    HelpEntry {
+        name: "connect",
+        aliases: &[],
+        summary: "See what your workspace has connected, and finish a connection",
+        body: "\
+autter connect list [--json] [--allow-custom-api]
+autter connect <connection> [--no-browser] [--json] [--allow-custom-api]
+
+  list          GitHub, repositories, runtime, Slack and issues: whether each
+                is connected, pending, not started or needs attention.
+  <connection>  github, repositories, runtime, slack or issues. Prints the
+                link to Autter's setup page where you finish it, and opens it
+                in your browser when run at a terminal.
+                  --no-browser   Only print the link.
+
+  --allow-custom-api   You set this machine's API or web app address
+                       yourself. Without it both stop at a non-default
+                       address (`non_default_api`, exit 1), as `autter setup
+                       begin` does.
+
+  Changes nothing on this machine or in the workspace. A connection is made
+  in the browser, never from the command line, and no command here takes a
+  token or a key.",
+    },
+    HelpEntry {
         name: "login",
         aliases: &[],
         summary: "Sign in to Autter in the browser",
         body: "\
-autter login [--token <token>]
+autter login [--no-browser] [--json [--timeout <seconds>] [--allow-custom-api]]
+             [--token <token>]
 
   Sign in to Autter. Opens a browser, shows a one-time code, and waits
   until you approve the device. No token paste is required.
 
+  --no-browser      Print the link and never open a browser.
+  --json            Sign in in two calls, one JSON document each: the first
+                    prints the approval link and exits; the same command run
+                    again waits (--timeout, default 90, at most 600 seconds)
+                    and signs in once you approve. Made for scripts and
+                    coding agents, so it stops at a non-default API or web
+                    app address (`non_default_api`, exit 1) unless
+                    --allow-custom-api says you set it yourself. Plain
+                    `autter login` has no such rule.
   --token <token>   Non-interactive fallback: complete sign-in with a
                     personal access token (autter_pat_...) from\n                    Settings > Keys and tokens. Runtime keys (autter_rt_,\n                    autter_rtc_, autter_rtu_) are for telemetry, not login.",
     },
@@ -1152,25 +1304,49 @@ autter tests clean [--pr <n>] [--force] [--json]
         name: "mcp",
         aliases: &[],
         summary: "Connect your coding agents to Autter's MCP server",
-        body: "autter mcp connect [--agent <name>]... [--dry-run] [--json]
+        body: "autter mcp connect [--agent <name>]... [--dry-run] [--force] [--json]
 autter mcp disconnect [--agent <name>]... [--dry-run] [--json]
+autter mcp status [--agent <name>]... [--json]
 
   connect     Add Autter's MCP server (<api base>/mcp) as `autter` to the
               user-level MCP config of each installed agent: Claude Code
               (claude mcp add, else ~/.claude.json), Codex (codex mcp add, else
               ~/.codex/config.toml), Cursor (~/.cursor/mcp.json), VS Code (the
-              user mcp.json), Gemini CLI (~/.gemini/settings.json) and OpenCode
-              (~/.config/opencode/opencode.json). Only the URL is written: the
-              server signs you in with OAuth the first time an agent uses it.
-              An existing `autter` entry is replaced, never duplicated.
+              user mcp.json), Gemini CLI (~/.gemini/settings.json), OpenCode
+              (~/.config/opencode/opencode.json), Copilot CLI
+              (~/.copilot/mcp-config.json) and Zed (its settings.json). Only
+              the URL is written: the server signs you in with OAuth the first
+              time an agent uses it. The entry is never duplicated. An `autter`
+              entry that points at another URL, or that is on this URL and
+              signs in with its own header or token, is left as it is and
+              reported as \"needs attention\"; --force replaces it with the
+              URL alone. An agent's own CLI gets no input and 30 seconds; one
+              that does not finish is stopped and the agent is reported as
+              failed.
+              Windsurf is detected but not written: its entry is printed for
+              you to add by hand (\"add by hand\").
   disconnect  Remove only the `autter` entry from each agent.
+  status      Say, for each agent, whether it is installed, whether `autter`
+              is registered, whether the entry points at this server and how it
+              signs in (OAuth, or a token header). Reads only; runs no agent
+              and changes nothing. A file that does not parse is reported by
+              line and column, never with its content.
 
-  --agent     Only this agent (repeatable or comma-separated): claude, codex,
-              cursor, vscode, gemini, opencode.
-  --dry-run   Show the commands and file changes without making them.
+  --agent     Only this agent (repeatable or comma-separated): claude (or
+              claude-code), codex, cursor, vscode, gemini, opencode, windsurf,
+              copilot, zed.
+  --dry-run   connect, disconnect: show the commands and file changes without
+              making them.
+  --force     connect: replace an `autter` entry that points at another URL
+              or signs in with its own header or token.
+  --json      One document: schema_version, command (\"mcp connect\", ...),
+              url and one entry per agent with a sign_in hint. connect and
+              disconnect give each agent a status; status gives installed,
+              registered, url_matches and auth.
 
   Agents that are not installed are skipped. Every file is backed up next to
-  itself (<file>.autter-backup-<time>) before it is changed.",
+  itself (<file>.autter-backup-<time>) before it is changed; a file that does
+  not parse is never rewritten.",
     },
     HelpEntry {
         name: "telemetry",
@@ -1215,6 +1391,8 @@ const HANDLES_OWN_HELP: &[&str] = &[
     "onboard",
     "onboarding",
     "setup",
+    "org",
+    "connect",
     "login",
     "whoami",
     "notes",

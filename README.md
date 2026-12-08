@@ -121,6 +121,25 @@ Installation lets you choose **local-only** mode or **connect to the Autter plat
 
 For verification steps, privacy controls, everyday commands, and troubleshooting, read the **[full installation and setup guide](INSTALL.md)**.
 
+### Let your coding agent set up Autter
+
+Paste this into Claude Code, Cursor, Codex or another coding agent:
+
+```text
+Set up Autter for me. Follow https://autter.dev/auth.md exactly. Ask me before changing any coding agent's configuration, and finish by telling me what is connected, what you verified and what is still pending.
+```
+
+The agent installs the CLI, shows you one link to approve in the browser, and asks before it changes any agent's configuration. It runs these commands, which you can also run yourself:
+
+```bash
+autter setup begin --json        # who is signed in; if nobody, an approval link
+autter setup wait --json         # waits for you to approve, then signs in
+autter setup apply --json --yes  # connected mode, capture hooks, skills, the MCP server
+autter setup status --json       # what is set up, what is connected, what is pending
+```
+
+Each prints one JSON document with a `next` object that names the next step. None reads stdin or opens a browser, and `apply` changes nothing without `--yes`. `autter connect <connection>` prints the link where you finish GitHub, Slack and the other connections, and `autter org list` shows your workspaces. An agent installs the CLI with the [install-only](INSTALL.md#install-only-for-coding-agents-and-scripts) form of the installer, which only places the binary.
+
 ## Works with
 
 Agents that support the [Autter standard](https://github.com/autter-dev/autter-cli/blob/main/specs/autter_standard_v3.0.0.md):
@@ -362,7 +381,7 @@ When a review's generated tests catch a bug, the failing test is not committed t
 
 ### Connect your agents to Autter's MCP server
 
-`autter mcp connect` adds Autter's MCP server to every installed agent's user-level config (Claude Code, Codex, Cursor, VS Code, Gemini CLI, OpenCode). Only the URL is written; each agent signs you in with your Autter account the first time it uses it. `--dry-run` shows the changes, `--agent <name>` picks agents, and `autter mcp disconnect` removes the entry again.
+`autter mcp connect` adds Autter's MCP server to every installed agent's user-level config (Claude Code, Codex, Cursor, VS Code, Gemini CLI, OpenCode, Copilot CLI, Zed). Only the URL is written; each agent signs you in with your Autter account the first time it uses it. Windsurf is detected, and its entry is printed for you to add by hand. An `autter` entry that points at another URL is left as it is and reported as "needs attention"; `--force` replaces it. `--dry-run` shows the changes, `--agent <name>` picks agents, `autter mcp status` shows where each agent stands without changing anything, and `autter mcp disconnect` removes the entry again.
 
 ## For teams and enterprises
 

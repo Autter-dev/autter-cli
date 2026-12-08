@@ -1,0 +1,28 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Copilot, case)"
+---
+status before: installed=true registered=false url_matches=false auth=None
+connect: connected
+  via: ~/.copilot/mcp-config.json
+  backups: 1
+  note: Copilot CLI asks you to sign in to Autter the first time it connects
+status after: registered=true url_matches=true auth=Some(Oauth)
+file after:
+// Copilot CLI servers, kept by hand
+{
+  "mcpServers": {
+    // browser automation
+    "playwright": {
+      "type": "local",
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"], // pinned later
+      "tools": ["*"]
+    },
+    "autter": {
+      "type": "http",
+      "url": "https://api.autter.dev/mcp",
+      "tools": ["*"]
+    }
+  }
+}

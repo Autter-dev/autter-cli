@@ -1,0 +1,17 @@
+// Zed settings
+{
+  "ui_font_size": 16, // a little larger
+  /* agent servers */
+  "context_servers": {
+    // docs lookup
+    "docs": { "url": "https://docs.example.test/mcp" },
+    // set up by IT with a token for this machine
+    "autter": {
+      "url": "https://api.autter.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer atr_pat_fixture_never_printed", // rotated monthly
+      },
+    },
+  },
+  "theme": "One Dark",
+}

@@ -1,0 +1,10 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Windsurf, case)"
+---
+status before: installed=true registered=true url_matches=false auth=Some(Oauth)
+connect: needs attention
+  backups: 0
+  note: ~/.codeium/windsurf/mcp_config.json: `autter` points at another URL; left unchanged (edit the file to change it)
+status after: registered=true url_matches=false auth=Some(Oauth)
+file: unchanged

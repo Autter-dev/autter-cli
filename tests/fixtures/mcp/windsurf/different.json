@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "autter": {
+      "serverUrl": "https://staging.example.test/mcp"
+    }
+  }
+}

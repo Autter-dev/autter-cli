@@ -11,6 +11,13 @@
 #   irm https://api.autter.dev/install.ps1 | iex
 #   Remove-Item Env:\AUTTER_INSTALL_DRY_RUN
 #
+# Install only (what a coding agent runs before `autter setup begin`): the
+# binary is installed and nothing else happens. No sign-in with the install
+# token, no `autter login`, no `autter onboard`, no questions. The last line
+# printed is `autter <version> installed at <path>`.
+#   $env:AUTTER_INSTALL_ONLY = '1'
+#   irm https://api.autter.dev/install.ps1 | iex
+#
 # Rules for editing this file, because it usually runs through `irm | iex`:
 #   - Keep it pure ASCII. irm decodes with whatever charset the server sends,
 #     and a mis-decoded em-dash or smart quote can become a quote character
@@ -33,6 +40,9 @@ Set-StrictMode -Version Latest
 # Dry run: print the plan and return before anything is downloaded, written
 # or started (see the block after the release tag is determined).
 $dryRun = ($env:AUTTER_INSTALL_DRY_RUN -eq '1')
+
+# Install only: skip the install-token sign-in, login and onboarding.
+$installOnly = ($env:AUTTER_INSTALL_ONLY -eq '1')
 
 # What to try when a download from GitHub fails (a 502, a proxy, a blocked
 # host): the npm package installs the same binary and is a second route.
@@ -590,10 +600,14 @@ if ($dryRun) {
         [void]$drySteps.Add('send one anonymous install ping (OS, CPU architecture and version only; AUTTER_NO_INSTALL_PING=1 turns it off)')
     }
 
-    if ($env:INSTALL_NONCE -and $env:API_BASE) {
-        [void]$drySteps.Add('sign this machine in with the single-use setup token from the dashboard')
+    if ($installOnly) {
+        [void]$drySteps.Add("stop there (AUTTER_INSTALL_ONLY=1): no sign-in and no 'autter onboard'")
+    } else {
+        if ($env:INSTALL_NONCE -and $env:API_BASE) {
+            [void]$drySteps.Add('sign this machine in with the single-use setup token from the dashboard')
+        }
+        [void]$drySteps.Add("run 'autter onboard', which asks before it installs agent hooks, changes your global git config or starts the background service")
     }
-    [void]$drySteps.Add("run 'autter onboard', which asks before it installs agent hooks, changes your global git config or starts the background service")
     if ($env:AUTTER_RESTART_DAEMON_AFTER_INSTALL -eq '1') {
         [void]$drySteps.Add('start the autter background service again (AUTTER_RESTART_DAEMON_AFTER_INSTALL=1)')
     }
@@ -1012,9 +1026,9 @@ if (Test-Path -LiteralPath $gitShim) {
 }
 Remove-LeftoverExecutables -InstallDir $installDir
 
-# Login user with install token if provided
+# Login user with install token if provided (never with AUTTER_INSTALL_ONLY=1)
 $needLogin = $false
-if ($env:INSTALL_NONCE -and $env:API_BASE) {
+if (-not $installOnly -and $env:INSTALL_NONCE -and $env:API_BASE) {
     try {
         & $finalExe exchange-nonce | Out-Host
         if ($LASTEXITCODE -ne 0) {
@@ -1026,8 +1040,10 @@ if ($env:INSTALL_NONCE -and $env:API_BASE) {
 }
 
 # Hooks / git config / daemon are applied during onboard (with consent).
-Write-Host 'IDE/agent hooks and git capture are configured during onboard (with consent)...'
-Write-Host "  Run: $finalExe onboard"
+if (-not $installOnly) {
+    Write-Host 'IDE/agent hooks and git capture are configured during onboard (with consent)...'
+    Write-Host "  Run: $finalExe onboard"
+}
 
 # Start the background service again if it was running before (or for the
 # service's own self-update), now on the new binary. Best effort.
@@ -1085,7 +1101,7 @@ if ($gitBashConfigured) {
 }
 
 # If nonce exchange failed, run interactive login
-if ($needLogin) {
+if ($needLogin -and -not $installOnly) {
     Write-Host ''
     Write-Host 'Launching login...'
     & $finalExe login
@@ -1094,13 +1110,16 @@ if ($needLogin) {
 # Walk the user through onboarding: choose local-only vs connecting to the
 # Autter platform, plus telemetry consent. The CLI skips itself gracefully
 # when the console isn't interactive (CI, scripted installs).
-Write-Host ''
-& $finalExe onboard
-# Onboarding exits 1 when a step needs attention ("Set up with warnings"); it
-# has already printed each fix. The install itself succeeded, so don't let
-# that exit code become the installer's (mirrors `|| true` in install.sh).
-if ($LASTEXITCODE -ne 0) {
-    Write-Host 'Autter is installed. Onboarding listed the remaining steps above.'
+# Not with AUTTER_INSTALL_ONLY=1: the caller continues with `autter setup begin`.
+if (-not $installOnly) {
+    Write-Host ''
+    & $finalExe onboard
+    # Onboarding exits 1 when a step needs attention ("Set up with warnings"); it
+    # has already printed each fix. The install itself succeeded, so don't let
+    # that exit code become the installer's (mirrors `|| true` in install.sh).
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'Autter is installed. Onboarding listed the remaining steps above.'
+    }
 }
 
 # Final notice, printed last so it is not lost above the onboarding output.
@@ -1119,6 +1138,13 @@ if ($pathUpdate.UserStatus -eq 'Updated' -or $pathUpdate.UserStatus -eq 'Already
 Write-Host 'To run it right away with the full path:'
 Write-Host ("  PowerShell:  & '{0}' --version" -f $finalExe)
 Write-Host ("  cmd.exe:     ""{0}"" --version" -f $finalExe)
+
+# Install only: the last line printed is the one a caller reads.
+if ($installOnly) {
+    Write-Host ''
+    Write-Host "Nothing else was set up. Next: 'autter setup begin' (from a coding agent) or 'autter onboard'."
+    Write-Host ("autter {0} installed at {1}" -f (($installedVersion -split "`n")[0]).Trim(), $finalExe)
+}
 
 # Onboarding's exit code was handled above; don't leave it in $LASTEXITCODE,
 # where `powershell -Command` and CI shell wrappers would report a failure.

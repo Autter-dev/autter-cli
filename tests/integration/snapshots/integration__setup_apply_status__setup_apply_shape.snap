@@ -1,0 +1,35 @@
+---
+source: tests/integration/setup_apply_status.rs
+expression: shape_text(&first)
+---
+{
+  "account": {
+    "email": "string",
+    "name": "string"
+  },
+  "api": {
+    "base": "string",
+    "default": "boolean"
+  },
+  "command": "string",
+  "next": {
+    "run": "string",
+    "tell_user": "string"
+  },
+  "schema_version": "integer",
+  "state": "string",
+  "steps": [
+    {
+      "id": "string",
+      "notes": [],
+      "status": "string"
+    }
+  ],
+  "workspace": {
+    "id": "string",
+    "name": "string",
+    "role": "string",
+    "slug": "string",
+    "url": "string"
+  }
+}

@@ -1,5 +1,6 @@
 use crate::authorship::imara_diff_utils::{LineChangeTag, compute_line_changes};
 use crate::error::AutterError;
+use crate::process_timeout::{is_timeout, output_bounded};
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::CstRootNode;
 use std::fs;
@@ -52,9 +53,7 @@ pub fn parse_version_triple(version_str: &str) -> Option<(u32, u32, u32)> {
 
 /// Get version from a binary's --version output
 pub fn get_binary_version(binary: &str) -> Result<String, AutterError> {
-    let output = Command::new(binary)
-        .arg("--version")
-        .output()
+    let output = output_bounded(Command::new(binary).arg("--version"))
         .map_err(|e| AutterError::Generic(format!("Failed to run {} --version: {}", binary, e)))?;
 
     if !output.status.success() {
@@ -76,7 +75,7 @@ pub fn get_editor_version(cli: &EditorCliCommand) -> Result<String, AutterError>
     if editor_cli_known_answer(&cli.program) == Some(false) {
         return Err(editor_cli_silent_error(cli));
     }
-    let output = cli.command(&["--version"]).output().map_err(|e| {
+    let output = output_bounded(&mut cli.command(&["--version"])).map_err(|e| {
         AutterError::Generic(format!("Failed to run {} --version: {}", cli.program, e))
     })?;
 
@@ -679,8 +678,131 @@ pub fn claude_config_dir() -> PathBuf {
     home_dir().join(".claude")
 }
 
+/// The temp file [`write_atomic`] writes before it replaces `target`: in the
+/// same directory (so the rename stays on one filesystem), named after the
+/// whole file name and this process. `settings.json` and `settings.jsonc`
+/// used to share `settings.tmp`, and so did two processes writing one file.
+fn atomic_temp_path(target: &Path, attempt: u32) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    target.with_file_name(format!(
+        "{name}.{}-{unique}-{attempt}.tmp",
+        std::process::id()
+    ))
+}
+
+/// Create the temp file for [`write_atomic`]. On Unix it gets the
+/// permissions of the file it will replace, so a file the person made
+/// private (0600) is never rewritten as world-readable, and is never looser
+/// than the target while it is being written.
+fn create_atomic_temp(target: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(target)
+            .ok()
+            .map(|metadata| metadata.permissions().mode() & 0o7777)
+    };
+    let mut attempt = 0;
+    loop {
+        let tmp_path = atomic_temp_path(target, attempt);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+        }
+        match options.open(&tmp_path) {
+            Ok(file) => {
+                // The umask may have cleared bits the target has.
+                #[cfg(unix)]
+                if let Some(mode) = mode {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(error) = file.set_permissions(fs::Permissions::from_mode(mode)) {
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(error);
+                    }
+                }
+                return Ok((tmp_path, file));
+            }
+            // A leftover of a process that died with this id: take another name.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!("Failed to create temp file {}: {error}", tmp_path.display()),
+                ));
+            }
+        }
+    }
+}
+
+/// Put `tmp` in `target`'s place. On Windows a plain rename gives the file
+/// the temp file's security descriptor (the directory's inherited one), so an
+/// owner-only ACL on the target would be lost: `ReplaceFileW` keeps the
+/// replaced file's ACL and attributes. When there is nothing to replace, or
+/// it refuses, the rename is what this did before.
+#[cfg(windows)]
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            replaced: *const u16,
+            replacement: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut std::ffi::c_void,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x2;
+
+    if target.is_file() {
+        let wide = |path: &Path| -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let replaced = wide(target);
+        let replacement = wide(tmp);
+        // SAFETY: both paths are NUL-terminated UTF-16 buffers that outlive
+        // the call; the optional arguments are null, as the API allows.
+        let replaced_it = unsafe {
+            ReplaceFileW(
+                replaced.as_ptr(),
+                replacement.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if replaced_it != 0 {
+            return Ok(());
+        }
+    }
+    fs::rename(tmp, target)
+}
+
+#[cfg(not(windows))]
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, target)
+}
+
 /// Write data to a file atomically (write to temp, then rename)
 /// If the path is a symlink, writes to the target file (preserving the symlink)
+///
+/// The file keeps the permissions it had: its mode on Unix, its ACL on
+/// Windows. A new file gets the defaults, as before.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), AutterError> {
     let target_path = if path.is_symlink() {
         fs::canonicalize(path).map_err(|e| {
@@ -699,27 +821,26 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), AutterError> {
     // write_atomic is reached. See #1039.
     ensure_parent_dir(&target_path)?;
 
-    let tmp_path = target_path.with_extension("tmp");
-    {
-        let mut file = fs::File::create(&tmp_path).map_err(|e| {
+    let (tmp_path, mut file) =
+        create_atomic_temp(&target_path).map_err(|e| AutterError::Generic(e.to_string()))?;
+    let flushed = file.write_all(data).and_then(|()| file.sync_all());
+    // Closed before it is moved (or removed): Windows replaces no open file.
+    drop(file);
+    let written = flushed.map_err(AutterError::from).and_then(|()| {
+        replace_file(&tmp_path, &target_path).map_err(|e| {
             AutterError::Generic(format!(
-                "Failed to create temp file {}: {}",
+                "Failed to rename {} to {}: {}",
                 tmp_path.display(),
+                target_path.display(),
                 e
             ))
-        })?;
-        file.write_all(data)?;
-        file.sync_all()?;
+        })
+    });
+    if written.is_err() {
+        // Nothing of a failed write stays next to the file.
+        let _ = fs::remove_file(&tmp_path);
     }
-    fs::rename(&tmp_path, &target_path).map_err(|e| {
-        AutterError::Generic(format!(
-            "Failed to rename {} to {}: {}",
-            tmp_path.display(),
-            target_path.display(),
-            e
-        ))
-    })?;
-    Ok(())
+    written
 }
 
 /// Copy `path` next to itself as `<name>.autter-backup-<timestamp>` before
@@ -895,9 +1016,16 @@ pub fn is_vsc_editor_extension_installed(
     // NOTE: We try up to 3 times, because the editor CLI can be flaky (throws intermittent JS errors)
     let mut last_error_message: Option<String> = None;
     for attempt in 1..=3 {
-        let cmd_result = cli.command(&["--list-extensions"]).output();
+        let cmd_result = output_bounded(&mut cli.command(&["--list-extensions"]));
 
         match cmd_result {
+            // A CLI that was stopped for taking too long is not asked again.
+            Err(e) if is_timeout(&e) => {
+                return Err(AutterError::Generic(format!(
+                    "{} --list-extensions {e}",
+                    cli.program
+                )));
+            }
             Ok(output) => {
                 if !output.status.success() {
                     last_error_message = Some(String::from_utf8_lossy(&output.stderr).to_string());
@@ -1020,11 +1148,17 @@ pub fn install_vsc_editor_extension(
     // NOTE: We try up to 3 times, because the editor CLI can be flaky (throws intermittent JS errors)
     let mut last_error_message: Option<String> = None;
     for attempt in 1..=3 {
-        let cmd_output = cli
-            .command(&["--install-extension", id_or_vsix, "--force"])
-            .output();
+        let cmd_output =
+            output_bounded(&mut cli.command(&["--install-extension", id_or_vsix, "--force"]));
 
         match cmd_output {
+            // A CLI that was stopped for taking too long is not asked again.
+            Err(e) if is_timeout(&e) => {
+                return Err(AutterError::Generic(format!(
+                    "{} --install-extension {e}",
+                    cli.program
+                )));
+            }
             Ok(output) => {
                 if output.status.success() {
                     return Ok(());
@@ -2095,6 +2229,122 @@ mod tests {
         let content = fs::read_to_string(&file_path).unwrap();
         assert_eq!(content, "hello world");
         assert!(!file_path.is_symlink());
+    }
+
+    #[test]
+    fn write_atomic_uses_a_temp_file_of_its_own_and_leaves_none_behind() {
+        let temp_dir = TempDir::new().unwrap();
+        let json = temp_dir.path().join("settings.json");
+        let jsonc = temp_dir.path().join("settings.jsonc");
+        // `with_extension("tmp")` gave both of these `settings.tmp`.
+        let (json_tmp, jsonc_tmp) = (atomic_temp_path(&json, 0), atomic_temp_path(&jsonc, 0));
+        assert_ne!(json_tmp, jsonc_tmp);
+        assert_ne!(json_tmp, atomic_temp_path(&json, 0), "one name per write");
+        for tmp in [&json_tmp, &jsonc_tmp] {
+            // Same directory, so the rename never crosses a filesystem.
+            assert_eq!(tmp.parent(), Some(temp_dir.path()));
+        }
+        assert!(
+            json_tmp
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("settings.json.")
+        );
+
+        write_atomic(&json, b"{}").unwrap();
+        write_atomic(&jsonc, b"// c\n{}").unwrap();
+        write_atomic(&json, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&json).unwrap(), "{\"a\":1}");
+        assert_eq!(fs::read_to_string(&jsonc).unwrap(), "// c\n{}");
+        let mut names: Vec<String> = fs::read_dir(temp_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["settings.json", "settings.jsonc"]);
+    }
+
+    #[test]
+    fn write_atomic_removes_its_temp_file_when_the_write_fails() {
+        let temp_dir = TempDir::new().unwrap();
+        // A directory where the file should be: the rename cannot succeed.
+        let target = temp_dir.path().join("settings.json");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep"), "x").unwrap();
+        assert!(write_atomic(&target, b"{}").is_err());
+        let names: Vec<String> = fs::read_dir(temp_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+        assert!(target.join("keep").is_file());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_atomic_keeps_the_mode_of_the_file_it_replaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp_dir = TempDir::new().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+        // A file the person made private stays private.
+        let private = temp_dir.path().join("config.toml");
+        fs::write(&private, "token = \"x\"\n").unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&private, b"token = \"y\"\n").unwrap();
+        assert_eq!(mode(&private), 0o600);
+        assert_eq!(fs::read_to_string(&private).unwrap(), "token = \"y\"\n");
+
+        // Any other mode is kept as it was too, whatever the umask.
+        let shared = temp_dir.path().join("settings.json");
+        fs::write(&shared, "{}").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o664)).unwrap();
+        write_atomic(&shared, b"{\"a\":1}").unwrap();
+        assert_eq!(mode(&shared), 0o664);
+
+        // A new file gets what creating a file gives, as before.
+        let fresh = temp_dir.path().join("new.json");
+        write_atomic(&fresh, b"{}").unwrap();
+        let plain = temp_dir.path().join("plain.json");
+        fs::write(&plain, "{}").unwrap();
+        assert_eq!(mode(&fresh), mode(&plain));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn write_atomic_keeps_an_owner_only_acl_on_windows() {
+        let Ok(user) = std::env::var("USERNAME") else {
+            return;
+        };
+        let acl = |path: &Path| -> Option<String> {
+            let output = Command::new("icacls").arg(path).output().ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let temp_dir = TempDir::new().unwrap();
+        let file = temp_dir.path().join("mcp-config.json");
+        fs::write(&file, "{}").unwrap();
+        // Owner only, nothing inherited from the directory.
+        let restricted = Command::new("icacls")
+            .arg(&file)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
+            .output();
+        if !restricted.is_ok_and(|output| output.status.success()) {
+            return;
+        }
+        let Some(before) = acl(&file) else {
+            return;
+        };
+        assert!(!before.contains("(I)"), "{before}");
+
+        write_atomic(&file, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"a\":1}");
+        // A plain rename would have given the file the directory's inherited
+        // entries (marked `(I)`), which let other accounts read it.
+        assert_eq!(acl(&file).as_deref(), Some(before.as_str()));
     }
 
     #[test]

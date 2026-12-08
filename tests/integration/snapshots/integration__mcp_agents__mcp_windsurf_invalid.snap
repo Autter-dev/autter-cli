@@ -1,0 +1,21 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Windsurf, case)"
+---
+status before: installed=true registered=false url_matches=false auth=None
+  problem: ~/.codeium/windsurf/mcp_config.json: is not valid JSON (line 2, column 1)
+connect: add by hand
+  backups: 0
+  note: ~/.codeium/windsurf/mcp_config.json: is not valid JSON (line 2, column 1); left unchanged
+  note: autter does not write Windsurf's MCP file: its format could not be confirmed
+  note: add this to ~/.codeium/windsurf/mcp_config.json yourself:
+  snippet:
+    {
+      "mcpServers": {
+        "autter": {
+          "serverUrl": "https://api.autter.dev/mcp"
+        }
+      }
+    }
+status after: registered=false url_matches=false auth=None
+file: unchanged

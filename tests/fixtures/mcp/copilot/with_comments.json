@@ -1,0 +1,12 @@
+// Copilot CLI servers, kept by hand
+{
+  "mcpServers": {
+    // browser automation
+    "playwright": {
+      "type": "local",
+      "command": "npx",
+      "args": ["@playwright/mcp@latest"], // pinned later
+      "tools": ["*"]
+    }
+  }
+}

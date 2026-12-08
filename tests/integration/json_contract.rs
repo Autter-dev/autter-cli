@@ -219,7 +219,7 @@ fn shape(value: &Value) -> Value {
     }
 }
 
-fn shape_text(document: &Value) -> String {
+pub(crate) fn shape_text(document: &Value) -> String {
     serde_json::to_string_pretty(&shape(document)).unwrap()
 }
 
@@ -828,6 +828,142 @@ fn bad_flags_are_usage_errors_with_a_json_error() {
     }
 }
 
+/// The sign-in commands a coding agent drives (`setup begin`, `setup wait`,
+/// `login --json`) keep the same contract. Their flows against a mock API are
+/// in `setup_agent_flow.rs`; here each fails before any request and still
+/// prints its one document, with `command`, `state` and `next` beside `error`.
+#[test]
+fn setup_commands_print_one_valid_document_when_they_fail() {
+    let repo = TestRepo::new();
+    // Nothing listens here, and none of these runs gets as far as a request.
+    let nowhere = [("AUTTER_API_BASE_URL", "http://127.0.0.1:9")];
+    for (def, args, code, error) in [
+        (
+            "setup_wait",
+            &["setup", "wait", "--json", "--allow-custom-api"][..],
+            1,
+            "no_pending_request",
+        ),
+        // A non-default API without the flag: stopped before anything else.
+        (
+            "setup_wait",
+            &["setup", "wait", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_begin",
+            &["setup", "begin", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_begin",
+            &["setup", "begin", "--json", "--bogus"][..],
+            2,
+            "usage_error",
+        ),
+        (
+            "login",
+            &["login", "--json", "--no-browser", "--bogus"][..],
+            2,
+            "usage_error",
+        ),
+        // Asked before any step: the person has not agreed.
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--allow-custom-api"][..],
+            2,
+            "consent_required",
+        ),
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--yes", "--allow-custom-api"][..],
+            1,
+            "not_signed_in",
+        ),
+        (
+            "setup_status",
+            &["setup", "status", "--json", "--wait", "everything"][..],
+            2,
+            "usage_error",
+        ),
+        (
+            "org",
+            &["org", "list", "--json", "--allow-custom-api"][..],
+            1,
+            "not_signed_in",
+        ),
+        (
+            "connect_list",
+            &["connect", "list", "--json", "--allow-custom-api"][..],
+            1,
+            "not_signed_in",
+        ),
+        (
+            "connect",
+            &["connect", "nothing", "--json"][..],
+            2,
+            "usage_error",
+        ),
+        // Every command made for a coding agent stops at a non-default API
+        // without the flag, with the same document.
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--yes"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_apply",
+            &["setup", "apply", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_status",
+            &["setup", "status", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        ("org", &["org", "list", "--json"][..], 1, "non_default_api"),
+        (
+            "org",
+            &["org", "use", "acme", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "connect_list",
+            &["connect", "list", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "connect",
+            &["connect", "github", "--json", "--no-browser"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "login",
+            &["login", "--json", "--no-browser"][..],
+            1,
+            "non_default_api",
+        ),
+    ] {
+        let result = run(&repo, args, &nowhere);
+        let what = args.join(" ");
+        assert_eq!(result.code, code, "{what}: {}", result.stderr);
+        let document = parse_document(&result, &what);
+        assert_valid(&document, def, &what);
+        assert_eq!(document["error"]["code"], error, "{document}");
+        assert_eq!(document["error"]["exit_code"], code, "{document}");
+        assert_eq!(document["state"], error, "{document}");
+        assert!(document["next"].is_object(), "{document}");
+    }
+}
+
 #[test]
 fn an_unknown_revision_is_a_runtime_error_with_a_json_error() {
     let repo = repo_with_ai_commit();
@@ -901,4 +1037,184 @@ fn ci_mode_prints_no_color_or_spinners() {
     assert_eq!(result.code, 0);
     assert!(!result.stdout.contains("\x1b["), "{:?}", result.stdout);
     assert!(!result.stderr.contains("\x1b["), "{:?}", result.stderr);
+}
+
+// ---------------------------------------------------------------------------
+// autter mcp connect|disconnect|status --json
+// ---------------------------------------------------------------------------
+
+/// `autter mcp …` in the test home, for agents that are configured by file
+/// alone (no agent CLI is ever run), with nothing that points an agent's
+/// configuration outside that home.
+fn run_mcp(repo: &TestRepo, args: &[&str]) -> Run {
+    let mut all = vec!["mcp"];
+    all.extend_from_slice(args);
+    all.extend_from_slice(&["--agent", "cursor,windsurf,copilot", "--json"]);
+    let mut command = repo.autter_command(&all);
+    for name in [
+        "COPILOT_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "FLATPAK_XDG_CONFIG_HOME",
+    ] {
+        command.env_remove(name);
+    }
+    run_output(command.output().expect("run autter mcp"))
+}
+
+#[test]
+fn mcp_json_documents_are_valid_and_name_their_command() {
+    let repo = TestRepo::new();
+    let home = repo.test_home_path().clone();
+    // Cursor and Windsurf are "installed" (their directories exist); Copilot
+    // CLI is not.
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+    fs::create_dir_all(home.join(".codeium").join("windsurf")).unwrap();
+    let cursor_file = home.join(".cursor").join("mcp.json");
+    let agent = |document: &Value, id: &str| -> Value {
+        document["agents"]
+            .as_array()
+            .expect("agents")
+            .iter()
+            .find(|agent| agent["agent"] == id)
+            .unwrap_or_else(|| panic!("no agent {id} in {document}"))
+            .clone()
+    };
+
+    // status: read-only, before anything is registered.
+    let result = run_mcp(&repo, &["status"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let status = parse_document(&result, "mcp status");
+    assert_valid(&status, "mcp_status", "mcp status");
+    assert_eq!(status["command"], "mcp status");
+    let cursor = agent(&status, "cursor");
+    assert_eq!(cursor["installed"], true);
+    assert_eq!(cursor["registered"], false);
+    assert_eq!(cursor["auth"], Value::Null);
+    assert_eq!(agent(&status, "copilot")["installed"], false);
+    assert_eq!(agent(&status, "windsurf")["manual"], true);
+    assert!(!cursor_file.exists(), "status must not write");
+    insta::assert_snapshot!("json_contract_shape_mcp_status", shape_text(&status));
+
+    // connect --dry-run: the plan, and still nothing written.
+    let result = run_mcp(&repo, &["connect", "--dry-run"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let plan = parse_document(&result, "mcp connect --dry-run");
+    assert_valid(&plan, "mcp_change", "mcp connect --dry-run");
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(agent(&plan, "cursor")["status"], "would_connect");
+    assert!(agent(&plan, "cursor")["diff"].is_string());
+    assert!(!cursor_file.exists(), "a dry run must not write");
+
+    // connect: the existing fields, plus schema_version, command and sign_in.
+    let result = run_mcp(&repo, &["connect"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let connected = parse_document(&result, "mcp connect");
+    assert_valid(&connected, "mcp_change", "mcp connect");
+    assert_eq!(connected["command"], "mcp connect");
+    assert_eq!(connected["dry_run"], false);
+    let url = connected["url"].as_str().expect("url").to_string();
+    assert!(url.ends_with("/mcp"), "{url}");
+    let cursor = agent(&connected, "cursor");
+    assert_eq!(cursor["status"], "connected");
+    assert!(cursor["sign_in"].as_str().unwrap().contains("Cursor"));
+    for field in ["via", "backups", "notes"] {
+        assert!(cursor[field].is_array(), "{field}: {cursor}");
+    }
+    assert_eq!(agent(&connected, "copilot")["status"], "not_installed");
+    // Windsurf is detected and left to the person, with the entry to add.
+    let windsurf = agent(&connected, "windsurf");
+    assert_eq!(windsurf["status"], "manual");
+    let snippet: Value = serde_json::from_str(windsurf["snippet"].as_str().expect("snippet"))
+        .expect("the snippet is JSON");
+    assert_eq!(snippet["mcpServers"]["autter"]["serverUrl"], url.as_str());
+    assert!(
+        !home
+            .join(".codeium")
+            .join("windsurf")
+            .join("mcp_config.json")
+            .exists()
+    );
+    let written: Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_file).expect("cursor mcp.json")).unwrap();
+    assert_eq!(written["mcpServers"]["autter"]["url"], url.as_str());
+    insta::assert_snapshot!("json_contract_shape_mcp_connect", shape_text(&connected));
+
+    // status now sees it, signed in with OAuth (no token was written).
+    let status = parse_document(&run_mcp(&repo, &["status"]), "mcp status");
+    assert_valid(&status, "mcp_status", "mcp status after connect");
+    let cursor = agent(&status, "cursor");
+    assert_eq!(cursor["registered"], true);
+    assert_eq!(cursor["url_matches"], true);
+    assert_eq!(cursor["auth"], "oauth");
+
+    // An entry for another URL: needs_attention, exit 0, file as it was.
+    let other = r#"{ "mcpServers": { "autter": { "url": "https://staging.example.test/mcp" } } }"#;
+    fs::write(&cursor_file, other).unwrap();
+    let result = run_mcp(&repo, &["connect"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let document = parse_document(&result, "mcp connect (another URL)");
+    assert_valid(&document, "mcp_change", "mcp connect (another URL)");
+    assert_eq!(agent(&document, "cursor")["status"], "needs_attention");
+    assert!(
+        !result.stdout.contains("staging.example.test"),
+        "the other URL is never repeated: {}",
+        result.stdout
+    );
+    assert_eq!(fs::read_to_string(&cursor_file).unwrap(), other);
+    let status = parse_document(&run_mcp(&repo, &["status"]), "mcp status");
+    assert_eq!(agent(&status, "cursor")["url_matches"], false);
+    let result = run_mcp(&repo, &["connect", "--force"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let document = parse_document(&result, "mcp connect --force");
+    assert_eq!(agent(&document, "cursor")["status"], "connected");
+    assert_eq!(
+        agent(&document, "cursor")["backups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A file that does not parse: failed, exit 1, one document with the
+    // report and an error, and the file is not rewritten.
+    fs::write(&cursor_file, "{ not json").unwrap();
+    let result = run_mcp(&repo, &["connect"]);
+    assert_eq!(result.code, 1, "{}", result.stdout);
+    let document = parse_document(&result, "mcp connect (unparsable)");
+    assert_valid(&document, "mcp_change", "mcp connect (unparsable)");
+    assert_eq!(agent(&document, "cursor")["status"], "failed");
+    assert_eq!(document["error"]["code"], "runtime_error");
+    assert_eq!(document["error"]["exit_code"], 1);
+    assert_eq!(fs::read_to_string(&cursor_file).unwrap(), "{ not json");
+    let status = parse_document(&run_mcp(&repo, &["status"]), "mcp status");
+    assert_valid(&status, "mcp_status", "mcp status (unparsable)");
+    assert_eq!(
+        agent(&status, "cursor")["problems"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // disconnect.
+    fs::write(&cursor_file, other).unwrap();
+    let result = run_mcp(&repo, &["disconnect"]);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    let document = parse_document(&result, "mcp disconnect");
+    assert_valid(&document, "mcp_change", "mcp disconnect");
+    assert_eq!(document["command"], "mcp disconnect");
+    assert_eq!(agent(&document, "cursor")["status"], "disconnected");
+
+    // Bad usage is a usage error with a JSON error and nothing else.
+    for args in [
+        &["bogus"][..],
+        &["status", "--dry-run"][..],
+        &["disconnect", "--force"][..],
+    ] {
+        let result = run_mcp(&repo, args);
+        assert_eq!(result.code, 2, "autter mcp {args:?}: {}", result.stderr);
+        let document = parse_document(&result, "mcp usage error");
+        assert_valid(&document, "error_only", "mcp usage error");
+        assert_eq!(document["error"]["code"], "usage_error");
+    }
 }

@@ -375,7 +375,7 @@ impl SetupReport {
 /// service is a system integration that needs consent. Skipped in test
 /// harnesses, which manage their own daemon lifecycle. A failure is reported
 /// to the caller, which lists it in the closing summary.
-fn restart_daemon_for_mode_change() -> Result<(), String> {
+pub(crate) fn restart_daemon_for_mode_change() -> Result<(), String> {
     if std::env::var_os("AUTTER_TEST_DB_PATH").is_some() {
         return Ok(());
     }
@@ -533,6 +533,24 @@ fn setup_local(cfg: &mut config::FileConfig, announce: bool) {
     }
 }
 
+/// The settings of connected mode, shared with `autter setup apply`.
+pub(crate) fn set_connected_mode(cfg: &mut config::FileConfig) {
+    cfg.prompt_storage = Some("default".to_string());
+    cfg.notes_backend = Some(NotesBackendConfig {
+        kind: NotesBackendKind::Both,
+        backend_url: None,
+    });
+}
+
+/// Whether `cfg` already holds exactly what [`set_connected_mode`] writes.
+pub(crate) fn is_connected_mode(cfg: &config::FileConfig) -> bool {
+    cfg.prompt_storage.as_deref() == Some("default")
+        && cfg
+            .notes_backend
+            .as_ref()
+            .is_some_and(|backend| backend.kind == NotesBackendKind::Both)
+}
+
 /// Log the user in (if needed) and configure connected mode. Skipping
 /// sign-in sets up local mode; a failed sign-in does too, and returns the
 /// error so the closing summary can report it.
@@ -587,11 +605,7 @@ fn setup_connected(
     // repo (push/fetch, plain `git notes`) and survives switching back to local
     // mode. `backend_url: None` resolves to DEFAULT_NOTES_BACKEND_URL (the API
     // base) via Config::notes_backend_url().
-    cfg.prompt_storage = Some("default".to_string());
-    cfg.notes_backend = Some(NotesBackendConfig {
-        kind: NotesBackendKind::Both,
-        backend_url: None,
-    });
+    set_connected_mode(cfg);
 
     // A fresh sign-in already showed who is signed in.
     if already_logged_in && announce {
@@ -962,7 +976,7 @@ fn integration_decision(assume_yes: bool, interactive: bool) -> IntegrationDecis
 /// Hold every queued upload item before connecting (see `crate::upload_hold`).
 /// Applies the one-time legacy migration first so it can never later mistake
 /// data queued after connecting for pre-upgrade backlog.
-fn hold_backlog_before_connecting() -> Result<(), String> {
+pub(crate) fn hold_backlog_before_connecting() -> Result<(), String> {
     crate::upload_hold::ensure_legacy_migration()?;
     crate::upload_hold::hold_all().map(|_| ())
 }

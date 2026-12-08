@@ -1,0 +1,10 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Zed, case)"
+---
+status before: installed=true registered=true url_matches=true auth=Some(Token)
+connect: needs attention
+  backups: 0
+  note: ~/.config/zed/settings.json: `autter` signs in with its own header or token; left unchanged (run again with --force to replace it with the URL alone, which removes that sign-in)
+status after: registered=true url_matches=true auth=Some(Token)
+file: unchanged
