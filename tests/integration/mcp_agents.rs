@@ -1,27 +1,33 @@
 //! `autter mcp connect` and `autter mcp status` against the files in
 //! `tests/fixtures/mcp/<agent>/`, for the agents added with agent-driven
 //! setup: Copilot CLI and Zed (written) and Windsurf (never written: the
-//! entry is printed for the person). Each agent meets the same six files: an
-//! empty one, one with other servers, one with comments, one that already has
-//! the entry, one whose `autter` entry points elsewhere, and one that does not
-//! parse. What `connect` reports, and the file it leaves, is snapshotted.
+//! entry is printed for the person). Each agent meets the same seven files:
+//! an empty one, one with other servers, one with comments, one that already
+//! has the entry, one whose `autter` entry points elsewhere, one whose
+//! `autter` entry is on the right URL and signs in with a token of its own,
+//! and one that does not parse. What `connect` reports, and the file it
+//! leaves, is snapshotted.
 
 use autter::mdm::mcp_servers::{
-    Action, AgentReport, ApplyOptions, McpAgent, McpEnv, Status, apply, status,
+    Action, AgentReport, ApplyOptions, McpAgent, McpAuth, McpEnv, RunFailure, Status, apply, status,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const URL: &str = "https://api.autter.dev/mcp";
 
-const CASES: [&str; 6] = [
+const CASES: [&str; 7] = [
     "empty",
     "other_servers",
     "with_comments",
     "matching",
     "different",
+    "with_auth",
     "invalid",
 ];
+
+/// The token in the `with_auth` fixtures: it may be read, never repeated.
+const FIXTURE_TOKEN: &str = "atr_pat_fixture_never_printed";
 
 fn env(home: &Path) -> McpEnv {
     McpEnv {
@@ -38,7 +44,7 @@ fn env(home: &Path) -> McpEnv {
     }
 }
 
-fn no_cli(_: &[String]) -> Result<(), String> {
+fn no_cli(_: &[String]) -> Result<(), RunFailure> {
     panic!("no agent CLI may run when none is on PATH")
 }
 
@@ -129,9 +135,31 @@ fn connect_case(agent: McpAgent, case: &str) -> String {
             assert_eq!(report.status, Status::NeedsAttention);
             assert!(!changed, "an entry for another URL is left alone");
         }
+        "with_auth" => {
+            assert!(before_text.contains(FIXTURE_TOKEN));
+            assert!(!changed, "an entry with its own sign-in is left alone");
+            assert!(before.registered && before.url_matches);
+            assert_eq!(before.auth, Some(McpAuth::Token));
+            if agent.manual() {
+                // Theirs to write, and it points at this server.
+                assert_eq!(report.status, Status::AlreadyConnected);
+            } else {
+                assert_eq!(report.status, Status::NeedsAttention);
+            }
+            for said in [format!("{report:?}"), format!("{before:?}")] {
+                assert!(!said.contains(FIXTURE_TOKEN), "{said}");
+                assert!(!said.contains("Bearer"), "{said}");
+            }
+        }
         "invalid" => {
             assert!(!changed, "a file that does not parse is never rewritten");
             assert_eq!(before.problems.len(), 1);
+            // Where it stops parsing, and nothing of what is there.
+            assert!(
+                before.problems[0].contains("is not valid JSON (line "),
+                "{:?}",
+                before.problems
+            );
             if !agent.manual() {
                 assert_eq!(report.status, Status::Failed);
             }
@@ -232,6 +260,31 @@ fn force_replaces_only_the_autter_entry_and_backs_the_file_up() {
         assert!(after.contains(URL) && !after.contains("staging.example.test"));
         let found = status(agent, URL, &env);
         assert!(found.registered && found.url_matches);
+    }
+    // The same for an entry that signs in its own way: forcing leaves the
+    // URL alone, and the token only in the backup.
+    for agent in [McpAgent::Copilot, McpAgent::Zed] {
+        let (_home, env, file) = home_with(agent, "with_auth");
+        let before = fs::read_to_string(&file).unwrap();
+        let report = connect(agent, &env, true);
+        assert_eq!(report.status, Status::Connected, "{}", agent.id());
+        assert_eq!(report.backups.len(), 1);
+        assert_eq!(fs::read_to_string(&report.backups[0]).unwrap(), before);
+        let after = fs::read_to_string(&file).unwrap();
+        assert!(
+            after.contains(URL) && !after.contains(FIXTURE_TOKEN),
+            "{after}"
+        );
+        assert!(!after.contains("headers"), "{after}");
+        for line in before.lines().filter(|line| line.contains("//")) {
+            if !line.contains("Authorization") {
+                assert!(after.contains(line), "lost the comment line {line:?}");
+            }
+        }
+        let found = status(agent, URL, &env);
+        assert!(found.registered && found.url_matches);
+        assert_eq!(found.auth, Some(McpAuth::Oauth));
+        assert_eq!(connect(agent, &env, false).status, Status::AlreadyConnected);
     }
     // Windsurf's file is the person's: forcing does not write it either.
     let (_home, env, file) = home_with(McpAgent::Windsurf, "different");

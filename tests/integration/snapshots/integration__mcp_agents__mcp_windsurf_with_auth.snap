@@ -1,0 +1,11 @@
+---
+source: tests/integration/mcp_agents.rs
+expression: "connect_case(McpAgent::Windsurf, case)"
+---
+status before: installed=true registered=true url_matches=true auth=Some(Token)
+connect: already connected
+  via: ~/.codeium/windsurf/mcp_config.json
+  backups: 0
+  note: Windsurf asks you to sign in to Autter the first time it connects
+status after: registered=true url_matches=true auth=Some(Token)
+file: unchanged

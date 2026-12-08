@@ -869,16 +869,16 @@ fn setup_commands_print_one_valid_document_when_they_fail() {
             2,
             "usage_error",
         ),
-        // Asked before anything else: the person has not agreed.
+        // Asked before any step: the person has not agreed.
         (
             "setup_apply",
-            &["setup", "apply", "--json"][..],
+            &["setup", "apply", "--json", "--allow-custom-api"][..],
             2,
             "consent_required",
         ),
         (
             "setup_apply",
-            &["setup", "apply", "--json", "--yes"][..],
+            &["setup", "apply", "--json", "--yes", "--allow-custom-api"][..],
             1,
             "not_signed_in",
         ),
@@ -888,10 +888,15 @@ fn setup_commands_print_one_valid_document_when_they_fail() {
             2,
             "usage_error",
         ),
-        ("org", &["org", "list", "--json"][..], 1, "not_signed_in"),
+        (
+            "org",
+            &["org", "list", "--json", "--allow-custom-api"][..],
+            1,
+            "not_signed_in",
+        ),
         (
             "connect_list",
-            &["connect", "list", "--json"][..],
+            &["connect", "list", "--json", "--allow-custom-api"][..],
             1,
             "not_signed_in",
         ),
@@ -900,6 +905,51 @@ fn setup_commands_print_one_valid_document_when_they_fail() {
             &["connect", "nothing", "--json"][..],
             2,
             "usage_error",
+        ),
+        // Every command made for a coding agent stops at a non-default API
+        // without the flag, with the same document.
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--yes"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_apply",
+            &["setup", "apply", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "setup_status",
+            &["setup", "status", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        ("org", &["org", "list", "--json"][..], 1, "non_default_api"),
+        (
+            "org",
+            &["org", "use", "acme", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "connect_list",
+            &["connect", "list", "--json"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "connect",
+            &["connect", "github", "--json", "--no-browser"][..],
+            1,
+            "non_default_api",
+        ),
+        (
+            "login",
+            &["login", "--json", "--no-browser"][..],
+            1,
+            "non_default_api",
         ),
     ] {
         let result = run(&repo, args, &nowhere);

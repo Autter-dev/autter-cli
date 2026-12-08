@@ -12,8 +12,15 @@
 //! | `daemon` | (Re)start the background service so the above applies       |
 //!
 //! Without `--yes` nothing is changed and the answer is `consent_required`.
+//! Against an API at a non-default address nothing is changed either, and
+//! the answer is `non_default_api`, unless `--allow-custom-api` is given.
 //! Telemetry consent is not touched unless `--telemetry`/`--no-telemetry` is
 //! given. Nothing reads stdin, and stdout carries one document with `--json`.
+//!
+//! The steps start other programs (an agent's `mcp add`, an editor's
+//! `--install-extension`, git). Each gets no stdin and a time limit
+//! ([`CHILD_LIMIT`], [`CHILDREN_TOTAL`]); one that is still running then is
+//! stopped with everything it started and its step is reported as failed.
 
 use crate::auth::identity::extract_identity_from_access_token;
 use crate::commands::arg_parser;
@@ -21,7 +28,8 @@ use crate::commands::install_hooks::{self, QuietStatus};
 use crate::commands::onboard;
 use crate::commands::output::{self, ErrorKind};
 use crate::commands::setup::{
-    Account, Api, Failure, Flow, Next, SignedIn, Workspace, finish, next,
+    ALLOW_CUSTOM_API, Account, Api, Failure, Flow, Next, SignedIn, Workspace, finish, next,
+    require_default_api,
 };
 use crate::config;
 use crate::mdm::mcp_servers::{self, Action, ApplyOptions, McpAgent, McpEnv, Status};
@@ -30,6 +38,12 @@ use serde::Serialize;
 use std::collections::HashSet;
 
 const COMMAND: &str = "setup apply";
+/// The longest one helper program started by a step may run.
+const CHILD_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// The longest all of them together may run; past it each gets a second.
+const CHILDREN_TOTAL: std::time::Duration = std::time::Duration::from_secs(180);
+/// The longest the `daemon` step waits for the background service.
+const DAEMON_STEP_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// How one step ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -119,6 +133,8 @@ struct Options {
     no_skills: bool,
     force: bool,
     telemetry: Option<bool>,
+    /// The person confirmed the non-default API this machine is set to.
+    allow_custom_api: bool,
 }
 
 /// The hook installers that capture an MCP agent's edits.
@@ -189,6 +205,7 @@ fn parse_options(args: &[String]) -> Result<Options, Failure> {
             "--no-mcp" => options.no_mcp = true,
             "--no-skills" => options.no_skills = true,
             "--force" => options.force = true,
+            ALLOW_CUSTOM_API => options.allow_custom_api = true,
             "--telemetry" => options.telemetry = Some(true),
             "--no-telemetry" => options.telemetry = Some(false),
             "--project" => {
@@ -530,7 +547,8 @@ fn step_daemon(options: &Options, mode_changed: bool, git_changed: bool) -> Step
         if !mode_changed {
             return Step::new("daemon", StepStatus::Unchanged);
         }
-        return match onboard::restart_daemon_for_mode_change() {
+        return match within_daemon_limit(DAEMON_STEP_LIMIT, onboard::restart_daemon_for_mode_change)
+        {
             Ok(()) => Step::new("daemon", StepStatus::Done),
             Err(error) => failed(error),
         };
@@ -541,13 +559,27 @@ fn step_daemon(options: &Options, mode_changed: bool, git_changed: bool) -> Step
     if running && !mode_changed && !git_changed {
         return Step::new("daemon", StepStatus::Unchanged);
     }
-    match install_hooks::start_background_service() {
+    match within_daemon_limit(DAEMON_STEP_LIMIT, install_hooks::start_background_service) {
         Ok(()) => Step::new("daemon", StepStatus::Done),
         Err(error) => failed(error),
     }
 }
 
-fn render(steps: &[Step], failed: bool) -> String {
+/// `work` (starting or restarting the background service), given up on after
+/// `limit` so that the command still answers.
+fn within_daemon_limit(
+    limit: std::time::Duration,
+    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    crate::process_timeout::finish_within(limit, work).unwrap_or_else(|| {
+        Err(format!(
+            "it did not answer within {} seconds",
+            limit.as_secs()
+        ))
+    })
+}
+
+fn render(steps: &[Step], failed: bool, api: &Api) -> String {
     let mut out = String::new();
     for step in steps {
         let status = match step.status {
@@ -584,8 +616,10 @@ fn render(steps: &[Step], failed: bool) -> String {
     }
     if failed {
         out.push_str("\nA step failed. Fix it and run the same command again.\n");
-    } else {
+    } else if api.default {
         out.push_str("\nNext: autter setup status\n");
+    } else {
+        out.push_str(&format!("\nNext: autter setup status {ALLOW_CUSTOM_API}\n"));
     }
     out
 }
@@ -593,6 +627,11 @@ fn render(steps: &[Step], failed: bool) -> String {
 /// `autter setup apply`.
 pub(crate) fn run(args: &[String]) {
     let options = finish(COMMAND, parse_options(args));
+    // Before anything else: this command saves settings, writes the API's
+    // `/mcp` into every agent's configuration and reads the stored sign-in
+    // (renewing it sends it to the API).
+    finish(COMMAND, require_default_api(options.allow_custom_api));
+    crate::process_timeout::bound_children(CHILD_LIMIT, CHILDREN_TOTAL);
     if !options.yes {
         finish::<()>(
             COMMAND,
@@ -642,7 +681,7 @@ pub(crate) fn run(args: &[String]) {
         .map(|step| step.id)
         .collect();
     if !arg_parser::json() {
-        print!("{}", render(&steps, !failed.is_empty()));
+        print!("{}", render(&steps, !failed.is_empty(), &api));
     }
     if !failed.is_empty() {
         output::fail_with(
@@ -655,7 +694,9 @@ pub(crate) fn run(args: &[String]) {
                 account: &signed_in.account,
                 workspace: &signed_in.workspace,
                 steps: &steps,
-                next: Next::tell(next::TELL_STEP_FAILED).and_run(next::RUN_APPLY),
+                next: Next::tell(next::TELL_STEP_FAILED)
+                    .and_run(next::RUN_APPLY)
+                    .for_api(&api),
             }),
         );
     }
@@ -667,7 +708,9 @@ pub(crate) fn run(args: &[String]) {
             account: &signed_in.account,
             workspace: &signed_in.workspace,
             steps: &steps,
-            next: Next::tell(next::TELL_APPLIED).and_run(next::RUN_STATUS_WAIT_GITHUB),
+            next: Next::tell(next::TELL_APPLIED)
+                .and_run(next::RUN_STATUS_WAIT_GITHUB)
+                .for_api(&api),
         });
     }
 }
@@ -771,8 +814,45 @@ mod tests {
         assert_eq!(value[1]["status"], "unchanged");
         assert_eq!(value[1]["agents"][0]["agent"], "claude-code");
         assert!(value[1]["agents"][0]["sign_in"].is_string());
-        let human = render(&steps, false);
+        let api = |default| Api {
+            base: "https://api.autter.dev".into(),
+            default,
+        };
+        let human = render(&steps, false, &api(true));
         assert!(human.contains("Claude Code: already connected"), "{human}");
         assert!(!human.contains('\u{1b}'), "{human}");
+        assert!(human.ends_with("\nNext: autter setup status\n"), "{human}");
+        // Against a confirmed custom API the next command keeps the flag.
+        let human = render(&steps, false, &api(false));
+        assert!(
+            human.ends_with("\nNext: autter setup status --allow-custom-api\n"),
+            "{human}"
+        );
+    }
+
+    #[test]
+    fn the_daemon_step_gives_up_on_a_service_that_does_not_answer() {
+        assert_eq!(
+            within_daemon_limit(std::time::Duration::from_secs(10), || Ok(())),
+            Ok(())
+        );
+        assert_eq!(
+            within_daemon_limit(std::time::Duration::from_secs(10), || Err("no".into())),
+            Err("no".to_string())
+        );
+        let started = std::time::Instant::now();
+        let stuck = within_daemon_limit(std::time::Duration::from_millis(1100), || {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            Ok(())
+        });
+        assert_eq!(stuck, Err("it did not answer within 1 seconds".to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_custom_api_flag_is_an_option_of_its_own() {
+        assert!(!parse_options(&args(&["--yes"])).unwrap().allow_custom_api);
+        let options = parse_options(&args(&["--json", "--yes", "--allow-custom-api"])).unwrap();
+        assert!(options.yes && options.allow_custom_api);
     }
 }

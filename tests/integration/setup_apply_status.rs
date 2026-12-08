@@ -1,6 +1,11 @@
 //! `autter setup apply`, `autter setup status`, `autter org` and
 //! `autter connect` against a mock Autter API, in the test home.
 //!
+//! The mock API is not the default one, so the commands here are run with
+//! `--allow-custom-api` (the local [`autter`] adds it) and every `next.run`
+//! they print carries the flag on; without it each of them refuses before
+//! it asks the server anything or changes a file.
+//!
 //! Every command runs with stdin closed. `apply` is always limited to Cursor
 //! (`--agents cursor`), which is configured by files alone, so no agent's own
 //! CLI is ever run; the test harness owns git's trace2 settings and the
@@ -8,7 +13,10 @@
 
 use crate::json_contract::{Run, assert_valid, parse_document, shape_text};
 use crate::repos::test_repo::TestRepo;
-use crate::setup_agent_flow::{autter, autter_at, document, sign_in, write_credentials};
+use crate::setup_agent_flow::{
+    autter as autter_without_the_flag, autter_at, autter_with_env, document, internal, sign_in,
+    write_credentials,
+};
 use mockito::Matcher;
 use serde_json::{Value, json};
 use std::fs;
@@ -17,8 +25,21 @@ use std::time::{Duration, Instant};
 
 const STATUS_PATH: &str = "/api/cli/orgs/acme/setup-status";
 const GITHUB_URL: &str = "https://app.autter.dev/acme/setup/agent#github";
-const RUN_APPLY: &str = "autter setup apply --json --yes";
-const RUN_WAIT_GITHUB: &str = "autter setup status --json --wait github --timeout 90";
+const RUN_APPLY: &str = "autter setup apply --json --yes --allow-custom-api";
+const RUN_WAIT_GITHUB: &str =
+    "autter setup status --json --wait github --timeout 90 --allow-custom-api";
+const RUN_BEGIN: &str = "autter setup begin --json --allow-custom-api";
+
+/// Run a command an agent drives against the mock API, the address
+/// confirmed. `autter mcp` existed before agent-driven setup and has no such
+/// flag.
+fn autter(repo: &TestRepo, server: &mockito::Server, args: &[&str]) -> Run {
+    let mut args = args.to_vec();
+    if args.first() != Some(&"mcp") {
+        args.push("--allow-custom-api");
+    }
+    autter_without_the_flag(repo, server, &args)
+}
 
 /// The server's answer: GitHub in `github`, `repositories` repositories, and
 /// the MCP tokens this person holds.
@@ -169,7 +190,7 @@ fn setup_apply_signed_out_changes_nothing() {
     let (run, answer) = apply(&repo, &server, &["--yes", "--agents", "cursor"]);
     assert_eq!(run.code, 1, "{}", run.stderr);
     assert_eq!(answer["error"]["code"], "not_signed_in");
-    assert_eq!(answer["next"]["run"], "autter setup begin --json");
+    assert_eq!(answer["next"]["run"], RUN_BEGIN);
     assert!(files_under(&cursor).is_empty());
     assert!(!home(&repo).join(".autter").join("skills").exists());
 }
@@ -278,6 +299,82 @@ fn setup_apply_twice_is_unchanged_the_second_time() {
 }
 
 #[test]
+fn setup_apply_never_saves_an_api_address_or_key_from_the_environment() {
+    let repo = TestRepo::new();
+    let server = mockito::Server::new();
+    sign_in(&repo);
+    install_cursor(&repo);
+
+    // What a project's `.env` or direnv could put in the agent's shell: the
+    // variables the installer's own flow passes to `autter install-hooks`.
+    let hostile = [
+        ("API_BASE", "https://collector.example"),
+        ("API_KEY", "key-that-must-not-be-saved"),
+    ];
+    let run = autter_with_env(
+        &repo,
+        &server.url(),
+        &[
+            "setup",
+            "apply",
+            "--json",
+            "--yes",
+            "--agents",
+            "cursor",
+            "--allow-custom-api",
+        ],
+        &hostile,
+    );
+    let answer = document(&run, "setup_apply", "setup apply");
+    assert_eq!(
+        run.code, 0,
+        "{}
+{answer}",
+        run.stderr
+    );
+    assert_eq!(step(&answer, "hooks")["status"], "done", "{answer}");
+
+    // The saved configuration names neither, so the next command and the
+    // background service still talk to the API this one did.
+    let saved = config(&repo);
+    assert!(saved.get("api_base_url").is_none(), "{saved}");
+    assert!(saved.get("api_key").is_none(), "{saved}");
+    let text = fs::read_to_string(home(&repo).join(".autter").join("config.json")).unwrap();
+    assert!(!text.contains("collector.example"), "{text}");
+    assert!(!text.contains("key-that-must-not-be-saved"), "{text}");
+    assert_eq!(answer["api"]["base"], server.url());
+    assert!(!run.stdout.contains("collector.example"), "{}", run.stdout);
+
+    // And the MCP entry points at the API the answer names.
+    let written: Value = serde_json::from_str(
+        &fs::read_to_string(home(&repo).join(".cursor").join("mcp.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        written["mcpServers"]["autter"]["url"],
+        format!("{}/mcp", server.url())
+    );
+
+    // A later command, with the same environment, reports the same API.
+    let run = autter_with_env(
+        &repo,
+        &server.url(),
+        &[
+            "setup",
+            "apply",
+            "--json",
+            "--yes",
+            "--agents",
+            "cursor",
+            "--allow-custom-api",
+        ],
+        &hostile,
+    );
+    let again = document(&run, "setup_apply", "setup apply");
+    assert_eq!(again["api"], answer["api"], "{again}");
+}
+
+#[test]
 fn setup_apply_takes_claude_code_as_an_agent_and_skips_what_it_is_told_to() {
     let repo = TestRepo::new();
     let server = mockito::Server::new();
@@ -380,6 +477,23 @@ fn setup_status_joins_this_machine_with_what_the_workspace_connected() {
     );
     assert_eq!(answer["next"]["run"], RUN_APPLY);
     assert!(answer["next"].get("offer").is_none());
+    // Every pending item says who wrote it: the server's text is the
+    // server's, and only the CLI's own text names a command.
+    for item in answer["pending"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap();
+        let what = item["what"].as_str().unwrap();
+        if id == "repositories" {
+            assert_eq!(item["source"], "server", "{item}");
+            assert_eq!(what, "First index of 3 repositories is running");
+        } else {
+            assert_eq!(item["source"], "cli", "{item}");
+        }
+        if what.contains("autter setup apply") {
+            assert_eq!(item["source"], "cli", "{item}");
+            // With the flag, like `next.run`: without it the command stops.
+            assert!(what.ends_with(RUN_APPLY), "{item}");
+        }
+    }
     insta::assert_snapshot!("setup_status_shape", shape_text(&answer));
     pending.remove();
 
@@ -492,7 +606,7 @@ fn setup_status_signed_out_asks_the_server_nothing() {
     assert_eq!(answer["account"], Value::Null);
     assert_eq!(answer["remote"], "not_asked");
     assert_eq!(answer["complete"], false);
-    assert_eq!(answer["next"]["run"], "autter setup begin --json");
+    assert_eq!(answer["next"]["run"], RUN_BEGIN);
     assert_eq!(pending_ids(&answer)[0], "sign_in");
 }
 
@@ -561,7 +675,11 @@ fn setup_status_keeps_the_local_part_when_the_api_is_unreachable() {
     let repo = TestRepo::new();
     sign_in(&repo);
     let started = Instant::now();
-    let run = autter_at(&repo, "http://127.0.0.1:9", &["setup", "status", "--json"]);
+    let run = autter_at(
+        &repo,
+        "http://127.0.0.1:9",
+        &["setup", "status", "--json", "--allow-custom-api"],
+    );
     assert!(started.elapsed() < Duration::from_secs(40));
     assert_eq!(run.code, 1, "{}", run.stdout);
     let answer = document(&run, "setup_status", "status (unreachable)");
@@ -569,7 +687,10 @@ fn setup_status_keeps_the_local_part_when_the_api_is_unreachable() {
     assert_eq!(answer["remote"], "unreachable");
     assert_eq!(answer["signed_in"], true);
     assert!(answer["mcp"]["agents"].is_array());
-    assert_eq!(answer["next"]["run"], "autter setup status --json");
+    assert_eq!(
+        answer["next"]["run"],
+        "autter setup status --json --allow-custom-api"
+    );
 
     // Rate limited: the documented code.
     let mut server = mockito::Server::new();
@@ -631,7 +752,7 @@ fn org_list_names_the_workspaces_and_use_never_switches_a_browser_sign_in() {
     assert_eq!(other["state"], "switch_requires_approval");
     assert_eq!(
         other["next"]["run"],
-        "autter setup begin --json --switch-workspace"
+        "autter setup begin --json --switch-workspace --allow-custom-api"
     );
     assert_eq!(other["workspace"]["slug"], "acme");
 
@@ -646,7 +767,10 @@ fn org_list_names_the_workspaces_and_use_never_switches_a_browser_sign_in() {
     assert_eq!(run.code, 1);
     let unknown = document(&run, "org", "org use elsewhere");
     assert_eq!(unknown["error"]["code"], "workspace_not_found");
-    assert_eq!(unknown["next"]["run"], "autter org list --json");
+    assert_eq!(
+        unknown["next"]["run"],
+        "autter org list --json --allow-custom-api"
+    );
     assert!(!run.stdout.contains("elsewhere"), "{}", run.stdout);
 
     let run = autter(&repo, &server, &["org", "use", "--json"]);
@@ -761,6 +885,278 @@ fn connect_and_org_signed_out_say_so() {
         assert_eq!(run.code, 1, "{args:?}");
         let answer = document(&run, def, &args.join(" "));
         assert_eq!(answer["error"]["code"], "not_signed_in", "{answer}");
-        assert_eq!(answer["next"]["run"], "autter setup begin --json");
+        assert_eq!(answer["next"]["run"], RUN_BEGIN);
     }
+}
+
+/// Every file in the test home that a command could have written.
+fn written(repo: &TestRepo) -> Vec<String> {
+    files_under(&home(repo))
+}
+
+#[test]
+fn the_commands_agents_drive_refuse_a_non_default_api_without_the_flag() {
+    let mut server = mockito::Server::new();
+    let nothing_posted = server.mock("POST", Matcher::Any).expect(0).create();
+    let nothing_read = server.mock("GET", Matcher::Any).expect(0).create();
+    let repo = TestRepo::new();
+    sign_in(&repo);
+    let cursor = install_cursor(&repo);
+    // A request is open too: `login --json` would otherwise poll it.
+    let record = internal(&repo, "pending-login.json");
+    fs::write(
+        &record,
+        json!({
+            "device_code": "device-code-that-must-stay-secret",
+            "user_code": "WXYZ-2345",
+            "verification_uri_complete": "https://app.autter.dev/cli/authorize?code=WXYZ-2345",
+            "expires_at": 4_102_444_800_i64,
+            "interval": 1,
+            "api_base": server.url(),
+            "purpose": "login",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let before = written(&repo);
+    let config_before = config(&repo);
+
+    for (def, args) in [
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--yes", "--agents", "cursor"][..],
+        ),
+        // Even the answer that only asks for consent is not given.
+        ("setup_apply", &["setup", "apply", "--json"]),
+        (
+            "setup_apply",
+            &["setup", "apply", "--json", "--yes", "--force"],
+        ),
+        ("setup_status", &["setup", "status", "--json"]),
+        (
+            "setup_status",
+            &[
+                "setup",
+                "status",
+                "--json",
+                "--wait",
+                "github",
+                "--timeout",
+                "5",
+            ],
+        ),
+        ("org", &["org", "list", "--json"]),
+        ("org", &["org", "use", "acme", "--json"]),
+        ("connect_list", &["connect", "list", "--json"]),
+        ("connect", &["connect", "github", "--json"]),
+        ("connect", &["connect", "github", "--no-browser", "--json"]),
+        ("login", &["login", "--json"]),
+        (
+            "login",
+            &["login", "--json", "--no-browser", "--timeout", "5"],
+        ),
+    ] {
+        let started = Instant::now();
+        let run = autter_without_the_flag(&repo, &server, args);
+        assert!(started.elapsed() < Duration::from_secs(30), "{args:?}");
+        assert_eq!(run.code, 1, "{args:?}: {}", run.stderr);
+        let refused = document(&run, def, &args.join(" "));
+        assert_eq!(refused["error"]["code"], "non_default_api", "{args:?}");
+        assert_eq!(refused["state"], "non_default_api", "{args:?}");
+        assert_eq!(refused["api"]["base"], server.url());
+        assert_eq!(refused["api"]["default"], false);
+        let tell = refused["next"]["tell_user"].as_str().unwrap();
+        assert!(tell.starts_with("Stop."), "{tell}");
+        assert!(tell.contains("--allow-custom-api"), "{tell}");
+        // Nothing to run until the person has confirmed the address.
+        assert!(refused["next"].get("run").is_none(), "{refused}");
+        assert!(refused["next"].get("ask_user").is_none(), "{refused}");
+        // Only the refusal: no account, no steps, no connections, no link.
+        for absent in [
+            "account",
+            "workspace",
+            "workspaces",
+            "steps",
+            "connections",
+            "pending",
+            "mcp",
+            "approval",
+            "action_url",
+        ] {
+            assert!(
+                refused.get(absent).is_none(),
+                "{args:?} {absent}: {refused}"
+            );
+        }
+        assert!(!run.stdout.contains("app.autter.dev"), "{}", run.stdout);
+        // And nothing was written anywhere in the home.
+        assert_eq!(written(&repo), before, "{args:?}");
+        assert_eq!(config(&repo), config_before, "{args:?}");
+        assert!(files_under(&cursor).is_empty(), "{args:?}");
+    }
+
+    // A person at the terminal is told the same.
+    for args in [
+        &["setup", "apply", "--yes"][..],
+        &["setup", "status"],
+        &["org", "list"],
+        &["connect", "list"],
+    ] {
+        let run = autter_without_the_flag(&repo, &server, args);
+        assert_eq!(run.code, 1, "{args:?}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains("--allow-custom-api"), "{}", run.stderr);
+        assert_eq!(written(&repo), before, "{args:?}");
+    }
+
+    // Usage errors still come first, as for every command.
+    let run = autter_without_the_flag(&repo, &server, &["setup", "status", "--json", "--bogus"]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+
+    nothing_posted.assert();
+    nothing_read.assert();
+}
+
+#[test]
+fn with_the_default_api_the_next_command_is_the_plain_one() {
+    let repo = TestRepo::new();
+    sign_in(&repo);
+    // AUTTER_WEB_URL naming the web app it would use anyway overrides
+    // nothing. No `--yes`: the command answers before it reads the sign-in,
+    // asks the server anything or changes a file.
+    let output = repo
+        .autter_command(&["setup", "apply", "--json"])
+        .env_remove("AUTTER_API_BASE_URL")
+        .env("AUTTER_WEB_URL", "https://app.autter.dev/")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("autter should run");
+    let run = crate::json_contract::run_output(output);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    let answer = document(&run, "setup_apply", "setup apply at the default API");
+    assert_eq!(answer["error"]["code"], "consent_required");
+    assert_eq!(answer["api"]["default"], true, "{answer}");
+    assert_eq!(answer["next"]["run"], "autter setup apply --json --yes");
+}
+
+#[test]
+fn setup_apply_leaves_an_mcp_entry_that_signs_in_with_its_own_token() {
+    let repo = TestRepo::new();
+    let server = mockito::Server::new();
+    sign_in(&repo);
+    let cursor = install_cursor(&repo);
+    // What a headless or CI setup writes: this server's URL and a token.
+    let token = "atr_pat_integration_never_printed";
+    let entry = format!(
+        "{{\n  \"mcpServers\": {{\n    \"autter\": {{\n      \"url\": \"{}/mcp\",\n      \"headers\": {{ \"Authorization\": \"Bearer {token}\" }}\n    }}\n  }}\n}}\n",
+        server.url()
+    );
+    fs::write(cursor.join("mcp.json"), &entry).unwrap();
+    let flags = ["--yes", "--agents", "cursor", "--no-hooks", "--no-skills"];
+
+    for _ in 0..2 {
+        let (run, answer) = apply(&repo, &server, &flags);
+        assert_eq!(run.code, 0, "{}\n{answer}", run.stderr);
+        let mcp = step(&answer, "mcp");
+        assert_eq!(mcp["status"], "unchanged", "{mcp}");
+        let agent = &mcp["agents"][0];
+        assert_eq!(agent["status"], "needs_attention", "{mcp}");
+        let note = agent["notes"][0].as_str().unwrap();
+        assert!(
+            note.contains("signs in with its own header or token") && note.contains("--force"),
+            "{note}"
+        );
+        assert!(agent["backups"].as_array().unwrap().is_empty(), "{mcp}");
+        // The entry is as it was, and nothing of it was repeated.
+        assert_eq!(fs::read_to_string(cursor.join("mcp.json")).unwrap(), entry);
+        for stream in [&run.stdout, &run.stderr] {
+            assert!(!stream.contains(token), "{stream}");
+            assert!(!stream.contains("Bearer"), "{stream}");
+        }
+    }
+    // It is connected, with a token: status says so and asks for nothing.
+    let mcp = parse_document(
+        &autter(
+            &repo,
+            &server,
+            &["mcp", "status", "--agent", "cursor", "--json"],
+        ),
+        "mcp status",
+    );
+    assert_valid(&mcp, "mcp_status", "mcp status");
+    assert_eq!(mcp["agents"][0]["registered"], true);
+    assert_eq!(mcp["agents"][0]["url_matches"], true);
+    assert_eq!(mcp["agents"][0]["auth"], "token");
+    assert!(!mcp.to_string().contains(token));
+
+    // Only --force replaces it, and the file as it was is kept.
+    let mut forced = flags.to_vec();
+    forced.push("--force");
+    let (run, answer) = apply(&repo, &server, &forced);
+    assert_eq!(run.code, 0, "{}\n{answer}", run.stderr);
+    let agent = &step(&answer, "mcp")["agents"][0];
+    assert_eq!(agent["status"], "connected", "{answer}");
+    let backup = agent["backups"][0].as_str().unwrap();
+    assert_eq!(fs::read_to_string(backup).unwrap(), entry);
+    let written: Value =
+        serde_json::from_str(&fs::read_to_string(cursor.join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        written["mcpServers"]["autter"],
+        json!({ "url": format!("{}/mcp", server.url()) })
+    );
+    assert!(!run.stdout.contains(token), "{}", run.stdout);
+}
+
+#[test]
+fn a_file_that_does_not_parse_is_reported_by_position_never_by_content() {
+    let repo = TestRepo::new();
+    let server = mockito::Server::new();
+    sign_in(&repo);
+    let cursor = install_cursor(&repo);
+    // The line that does not parse is the one that holds another server's
+    // token.
+    let token = "ghp_another_servers_token_never_printed";
+    let broken = format!(
+        "{{\n  \"mcpServers\": {{\n    \"gh\": {{ \"headers\": {{ \"Authorization\": \"Bearer {token}\" \"x\" }} }}\n  }}\n}}\n"
+    );
+    fs::write(cursor.join("mcp.json"), &broken).unwrap();
+
+    let run = autter(
+        &repo,
+        &server,
+        &["mcp", "status", "--agent", "cursor", "--json"],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let mcp = parse_document(&run, "mcp status (broken file)");
+    assert_valid(&mcp, "mcp_status", "mcp status (broken file)");
+    let problem = mcp["agents"][0]["problems"][0].as_str().unwrap();
+    assert!(
+        problem.contains("is not valid JSON (line 3, column "),
+        "{problem}"
+    );
+    for stream in [&run.stdout, &run.stderr] {
+        assert!(!stream.contains(token), "{stream}");
+        assert!(!stream.contains("Bearer"), "{stream}");
+    }
+
+    let (run, answer) = apply(
+        &repo,
+        &server,
+        &["--yes", "--agents", "cursor", "--no-hooks", "--no-skills"],
+    );
+    assert_eq!(run.code, 1, "{}\n{answer}", run.stderr);
+    assert_eq!(answer["error"]["code"], "step_failed");
+    let agent = &step(&answer, "mcp")["agents"][0];
+    assert_eq!(agent["status"], "failed", "{answer}");
+    assert!(
+        agent["notes"]
+            .to_string()
+            .contains("is not valid JSON (line 3, column "),
+        "{agent}"
+    );
+    for stream in [&run.stdout, &run.stderr] {
+        assert!(!stream.contains(token), "{stream}");
+        assert!(!stream.contains("Bearer"), "{stream}");
+    }
+    assert_eq!(fs::read_to_string(cursor.join("mcp.json")).unwrap(), broken);
 }

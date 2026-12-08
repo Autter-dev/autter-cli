@@ -70,6 +70,25 @@ pub enum DevicePoll {
     Failed(String),
 }
 
+/// One answer to a device-code poll, with what the HTTP layer said about it.
+pub struct DevicePollReply {
+    pub poll: DevicePoll,
+    /// The HTTP status, when a response arrived.
+    pub status: Option<u16>,
+    /// The response's `Retry-After`, in seconds.
+    pub retry_after_secs: Option<u64>,
+}
+
+impl DevicePollReply {
+    /// The server, or something in front of it, could not answer just now: a
+    /// 5xx or a 429. Whatever its body says, that is no answer about the
+    /// request, which is still open.
+    pub fn is_transient(&self) -> bool {
+        self.status
+            .is_some_and(|status| status >= 500 || status == 429)
+    }
+}
+
 /// The name this machine reports with a device request (its hostname).
 pub fn device_name() -> String {
     crate::api::client::resolve_hostname().unwrap_or_else(|| "autter CLI".to_string())
@@ -261,6 +280,13 @@ impl OAuthClient {
     /// Ask the token endpoint once whether `device_code` was approved. Never
     /// sleeps; the caller keeps the server's interval.
     pub fn poll_device_token_once(&self, device_code: &str, timeout_secs: u64) -> DevicePoll {
+        self.poll_device_token(device_code, timeout_secs).poll
+    }
+
+    /// [`Self::poll_device_token_once`], with the HTTP status and
+    /// `Retry-After` of the answer, for a caller that keeps polling through
+    /// an outage (`autter setup wait`).
+    pub fn poll_device_token(&self, device_code: &str, timeout_secs: u64) -> DevicePollReply {
         let url = format!("{}/worker/oauth/token", self.base_url);
         let body = serde_json::json!({
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
@@ -272,70 +298,18 @@ impl OAuthClient {
         let request = request.set("Content-Type", "application/json");
         let response = match http::send_with_body(request, &body.to_string()) {
             Ok(response) => response,
-            Err(e) => return DevicePoll::Transport(format!("Failed to connect to server: {}", e)),
-        };
-
-        let response_body = match response.as_str() {
-            Ok(body) => body,
-            Err(e) => return DevicePoll::Failed(format!("Invalid response encoding: {}", e)),
-        };
-
-        if response.status_code == 200 {
-            let token_response: TokenResponse = match serde_json::from_str(response_body) {
-                Ok(token_response) => token_response,
-                Err(e) => return DevicePoll::Failed(format!("Invalid token response: {}", e)),
-            };
-
-            let now = chrono::Utc::now().timestamp();
-            return DevicePoll::Approved(StoredCredentials {
-                access_token: token_response.access_token,
-                refresh_token: token_response.refresh_token,
-                access_token_expires_at: now + token_response.expires_in as i64,
-                refresh_token_expires_at: now + token_response.refresh_expires_in as i64,
-                refresh_failed: None,
-            });
-        }
-
-        // Parse error response
-        let error: OAuthError = match serde_json::from_str(response_body) {
-            Ok(e) => e,
-            Err(_) => {
-                let detail = response_body.trim();
-                let snippet = if detail.is_empty() {
-                    "no details".to_string()
-                } else {
-                    detail.chars().take(200).collect()
-                };
-                let message = format!(
-                    "Login failed (HTTP {}): {}. Paste an access token instead: autter login --token <token>",
-                    response.status_code, snippet
-                );
-                // A proxy or an overloaded server, not an answer about the code.
-                return if response.status_code >= 500 {
-                    DevicePoll::Transport(message)
-                } else {
-                    DevicePoll::Failed(message)
+            Err(e) => {
+                return DevicePollReply {
+                    poll: DevicePoll::Transport(format!("Failed to connect to server: {}", e)),
+                    status: None,
+                    retry_after_secs: None,
                 };
             }
         };
-
-        match error.error.as_str() {
-            "authorization_pending" => DevicePoll::Pending,
-            "slow_down" => DevicePoll::SlowDown,
-            "access_denied" => DevicePoll::Denied,
-            "expired_token" => DevicePoll::Expired,
-            code => {
-                let gone = code == "invalid_grant";
-                let msg = error
-                    .error_description
-                    .unwrap_or_else(|| error.error.clone());
-                let message = format!("Authorization failed: {}", msg);
-                if gone {
-                    DevicePoll::Gone(message)
-                } else {
-                    DevicePoll::Failed(message)
-                }
-            }
+        DevicePollReply {
+            poll: classify_device_poll(response.status_code, response.as_bytes()),
+            status: Some(response.status_code),
+            retry_after_secs: response.retry_after_secs(),
         }
     }
 
@@ -453,6 +427,72 @@ impl OAuthClient {
 
 /// Turn a non-200 token-endpoint reply into a typed error. Anything that is
 /// not an OAuth error body (a proxy page, an empty 5xx) counts as transport.
+/// What an answer of the token endpoint to a device-code poll means.
+fn classify_device_poll(status_code: u16, body: &[u8]) -> DevicePoll {
+    let response_body = match std::str::from_utf8(body) {
+        Ok(body) => body,
+        Err(e) => return DevicePoll::Failed(format!("Invalid response encoding: {}", e)),
+    };
+
+    if status_code == 200 {
+        let token_response: TokenResponse = match serde_json::from_str(response_body) {
+            Ok(token_response) => token_response,
+            Err(e) => return DevicePoll::Failed(format!("Invalid token response: {}", e)),
+        };
+
+        let now = chrono::Utc::now().timestamp();
+        return DevicePoll::Approved(StoredCredentials {
+            access_token: token_response.access_token,
+            refresh_token: token_response.refresh_token,
+            access_token_expires_at: now + token_response.expires_in as i64,
+            refresh_token_expires_at: now + token_response.refresh_expires_in as i64,
+            refresh_failed: None,
+        });
+    }
+
+    // Parse error response
+    let error: OAuthError = match serde_json::from_str(response_body) {
+        Ok(e) => e,
+        Err(_) => {
+            let detail = response_body.trim();
+            let snippet = if detail.is_empty() {
+                "no details".to_string()
+            } else {
+                detail.chars().take(200).collect()
+            };
+            let message = format!(
+                "Login failed (HTTP {}): {}. Paste an access token instead: autter login --token <token>",
+                status_code, snippet
+            );
+            // A proxy or an overloaded server, not an answer about the code.
+            return if status_code >= 500 {
+                DevicePoll::Transport(message)
+            } else {
+                DevicePoll::Failed(message)
+            };
+        }
+    };
+
+    match error.error.as_str() {
+        "authorization_pending" => DevicePoll::Pending,
+        "slow_down" => DevicePoll::SlowDown,
+        "access_denied" => DevicePoll::Denied,
+        "expired_token" => DevicePoll::Expired,
+        code => {
+            let gone = code == "invalid_grant";
+            let msg = error
+                .error_description
+                .unwrap_or_else(|| error.error.clone());
+            let message = format!("Authorization failed: {}", msg);
+            if gone {
+                DevicePoll::Gone(message)
+            } else {
+                DevicePoll::Failed(message)
+            }
+        }
+    }
+}
+
 fn parse_token_error(status: u16, body: &str) -> TokenRequestError {
     match serde_json::from_str::<OAuthError>(body) {
         Ok(error) => TokenRequestError::Refused { status, error },
@@ -711,5 +751,123 @@ mod tests {
         // Refresh token should expire in about 90 days
         assert!(creds.refresh_token_expires_at > now + 86400 * 89);
         assert!(creds.refresh_token_expires_at <= now + 86400 * 91);
+    }
+
+    // ============= Device-code poll answers =============
+
+    fn kind(poll: &DevicePoll) -> &'static str {
+        match poll {
+            DevicePoll::Approved(_) => "approved",
+            DevicePoll::Pending => "pending",
+            DevicePoll::SlowDown => "slow_down",
+            DevicePoll::Denied => "denied",
+            DevicePoll::Expired => "expired",
+            DevicePoll::Gone(_) => "gone",
+            DevicePoll::Transport(_) => "transport",
+            DevicePoll::Failed(_) => "failed",
+        }
+    }
+
+    /// What `autter login` (which stops at the first answer that is not
+    /// "pending" or "slow down") is told: as it always was.
+    #[test]
+    fn a_poll_answer_means_what_it_always_meant_to_autter_login() {
+        for (status, body, expected) in [
+            (400, r#"{"error":"authorization_pending"}"#, "pending"),
+            (400, r#"{"error":"slow_down"}"#, "slow_down"),
+            (400, r#"{"error":"access_denied"}"#, "denied"),
+            (400, r#"{"error":"expired_token"}"#, "expired"),
+            (400, r#"{"error":"invalid_grant"}"#, "gone"),
+            (400, r#"{"error":"invalid_client"}"#, "failed"),
+            (500, r#"{"error":"server_error"}"#, "failed"),
+            (429, r#"{"error":"rate_limited"}"#, "failed"),
+            (429, "Too Many Requests", "failed"),
+            (502, "<html>Bad Gateway</html>", "transport"),
+            (404, "<html>Not Found</html>", "failed"),
+            (200, "not json", "failed"),
+        ] {
+            assert_eq!(
+                kind(&classify_device_poll(status, body.as_bytes())),
+                expected,
+                "{status} {body}"
+            );
+        }
+        assert_eq!(kind(&classify_device_poll(400, &[0xff, 0xfe])), "failed");
+        let approved = r#"{"access_token":"a","refresh_token":"r","expires_in":3600,"refresh_expires_in":7776000,"token_type":"Bearer"}"#;
+        assert_eq!(
+            kind(&classify_device_poll(200, approved.as_bytes())),
+            "approved"
+        );
+    }
+
+    #[test]
+    fn a_5xx_or_a_429_is_no_answer_about_the_request_whatever_its_body() {
+        let reply = |status: u16, body: &str| DevicePollReply {
+            poll: classify_device_poll(status, body.as_bytes()),
+            status: Some(status),
+            retry_after_secs: None,
+        };
+        for (status, body) in [
+            (500, r#"{"error":"server_error"}"#),
+            (500, r#"{"error":"invalid_grant"}"#),
+            (502, "<html>Bad Gateway</html>"),
+            (503, ""),
+            (429, r#"{"error":"slow_down"}"#),
+            (429, r#"{"error":"rate_limited"}"#),
+            (429, "Too Many Requests"),
+        ] {
+            assert!(reply(status, body).is_transient(), "{status} {body}");
+        }
+        for (status, body) in [
+            (400, r#"{"error":"authorization_pending"}"#),
+            (400, r#"{"error":"invalid_grant"}"#),
+            (401, r#"{"error":"invalid_client"}"#),
+            (404, "<html>Not Found</html>"),
+            (200, "not json"),
+        ] {
+            assert!(!reply(status, body).is_transient(), "{status} {body}");
+        }
+        // No response at all is a transport failure of its own kind.
+        let unreachable = DevicePollReply {
+            poll: DevicePoll::Transport("Failed to connect to server".into()),
+            status: None,
+            retry_after_secs: None,
+        };
+        assert!(!unreachable.is_transient());
+    }
+
+    #[test]
+    fn a_poll_reply_carries_the_status_and_retry_after_of_the_answer() {
+        let mut server = mockito::Server::new();
+        let limited = server
+            .mock("POST", "/worker/oauth/token")
+            .with_status(429)
+            .with_header("Retry-After", " 7 ")
+            .with_body(r#"{"error":"slow_down"}"#)
+            .create();
+        let client = OAuthClient::with_base_url(&server.url()).unwrap();
+        let reply = client.poll_device_token("device-code", 5);
+        limited.assert();
+        assert_eq!(reply.status, Some(429));
+        assert_eq!(reply.retry_after_secs, Some(7));
+        assert_eq!(kind(&reply.poll), "slow_down");
+        assert!(reply.is_transient());
+        limited.remove();
+
+        // A date instead of seconds reads as no hint; the old entry point
+        // still gives the answer alone.
+        let _down = server
+            .mock("POST", "/worker/oauth/token")
+            .with_status(503)
+            .with_header("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")
+            .with_body("<html>Service Unavailable</html>")
+            .create();
+        let reply = client.poll_device_token("device-code", 5);
+        assert_eq!(reply.status, Some(503));
+        assert_eq!(reply.retry_after_secs, None);
+        assert_eq!(
+            kind(&client.poll_device_token_once("device-code", 5)),
+            "transport"
+        );
     }
 }

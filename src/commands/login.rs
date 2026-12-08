@@ -510,7 +510,7 @@ fn parse_token_arg(args: &[String]) -> Option<String> {
 }
 
 /// The Autter web dashboard, where the user creates a Personal Access Token.
-const DEFAULT_WEB_APP_URL: &str = "https://app.autter.dev";
+pub(crate) const DEFAULT_WEB_APP_URL: &str = "https://app.autter.dev";
 
 /// Resolve the web dashboard URL. Precedence:
 ///   1. `AUTTER_WEB_URL` env (explicit override, e.g. a local Vite dev server)
@@ -541,10 +541,9 @@ fn derive_web_url_from_api(api_base_url: &str) -> Option<String> {
     let (first, remainder) = host.split_once('.')?;
     let new_first = if first == "api" {
         "app".to_string()
-    } else if let Some(prefix) = first.strip_suffix("-api") {
-        format!("{prefix}-app")
     } else {
-        return None;
+        let prefix = first.strip_suffix("-api")?;
+        format!("{prefix}-app")
     };
     let new_host = format!("{new_first}.{remainder}");
     Some(match tail {

@@ -25,8 +25,10 @@
 //! for the person to add and writes nothing; `status` and `disconnect` still
 //! read (and remove) an `autter` entry in either file.
 //!
-//! `connect` never replaces an `autter` entry that points at another URL
-//! unless it is forced: the agent is reported as `needs_attention`.
+//! `connect` never replaces an `autter` entry that points at another URL, or
+//! one that signs in its own way (a header, a token variable, an `env`
+//! block: what a headless or CI setup writes), unless it is forced: the agent
+//! is reported as `needs_attention`.
 //!
 //! JSON files are edited through the jsonc concrete syntax tree, so comments,
 //! key order and indentation stay as written; `config.toml` through
@@ -38,13 +40,15 @@ use crate::mdm::utils::{
     backup_file, binary_exists, claude_config_dir, generate_diff, home_dir, resolve_editor_cli,
     write_atomic,
 };
+use crate::process_timeout::{is_timeout, output_with_timeout};
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 /// The entry's name in every agent's configuration.
 pub const SERVER_NAME: &str = "autter";
@@ -466,11 +470,21 @@ pub enum Action {
 enum EntryState {
     Absent,
     Same,
-    /// Our URL, written another way (other fields, a header): `connect`
-    /// rewrites it.
+    /// Our URL, written another way (other fields): `connect` rewrites it.
     Different,
+    /// Our URL, with a sign-in of its own (a header, a token variable, an
+    /// `env` block): `connect` leaves it unless forced, because rewriting it
+    /// to the URL alone would throw the token away.
+    WithAuth,
     /// Another server's URL: `connect` leaves it unless forced.
     OtherUrl,
+}
+
+impl EntryState {
+    /// An entry `connect` only replaces when it is forced.
+    fn kept_unless_forced(self) -> bool {
+        matches!(self, EntryState::WithAuth | EntryState::OtherUrl)
+    }
 }
 
 fn same_url(a: &str, b: &str) -> bool {
@@ -484,11 +498,38 @@ fn json_entry_url(entry: &Value) -> Option<&str> {
         .find_map(|key| entry.get(key).and_then(Value::as_str))
 }
 
-fn has_authorization(headers: Option<&Value>) -> bool {
-    headers.and_then(Value::as_object).is_some_and(|map| {
-        map.keys()
-            .any(|key| key.eq_ignore_ascii_case("authorization"))
-    })
+/// Whether a field of an `autter` entry, by its name alone, says how the
+/// entry signs in: `headers`, `http_headers`, `env`, `bearer_token_env_var`,
+/// `authorization`, `oauth`, `apiKey` and the like, in any agent's spelling.
+/// None of the fields Autter writes (`type`, `url`, `httpUrl`, `serverUrl`,
+/// `tools`, `enabled`) is one. Only the name is looked at, never the value.
+fn auth_bearing_key(key: &str) -> bool {
+    let key: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key == "env"
+        || [
+            "header",
+            "auth",
+            "token",
+            "bearer",
+            "secret",
+            "password",
+            "credential",
+            "apikey",
+            "cookie",
+        ]
+        .iter()
+        .any(|part| key.contains(part))
+}
+
+/// Whether a JSON `autter` entry carries a sign-in of its own.
+fn json_entry_carries_auth(entry: &Value) -> bool {
+    entry
+        .as_object()
+        .is_some_and(|map| map.keys().any(|key| auth_bearing_key(key)))
 }
 
 fn to_cst(value: &Value) -> CstInputValue {
@@ -506,9 +547,38 @@ fn to_cst(value: &Value) -> CstInputValue {
     }
 }
 
+/// Why a file did not parse: where, and nothing of what is there. The text
+/// ends up in `--json` output that a coding agent reads into its transcript,
+/// and the line that does not parse may be the one that holds a token.
+fn parse_problem(format: &str, position: Option<(usize, usize)>) -> String {
+    match position {
+        Some((line, column)) => format!("is not valid {format} (line {line}, column {column})"),
+        None => format!("is not valid {format}"),
+    }
+}
+
+/// The 1-based line and column of byte `offset` in `text`.
+fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
+    let mut end = offset.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &text[..end];
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
+    (line, column)
+}
+
 fn parse_json(text: &str) -> Result<CstRootNode, String> {
     let input = if text.trim().is_empty() { "{}" } else { text };
-    let root = CstRootNode::parse(input, &ParseOptions::default()).map_err(|e| e.to_string())?;
+    // The parser's own message can quote the text (an invalid escape), so
+    // only its position is passed on.
+    let root = CstRootNode::parse(input, &ParseOptions::default())
+        .map_err(|e| parse_problem("JSON", Some((e.line_display(), e.column_display()))))?;
     if let Some(value) = root.value()
         && value.as_object().is_none()
     {
@@ -606,8 +676,13 @@ fn json_without_entry(text: &str, parent: &str, name: &str) -> Result<Option<Str
 }
 
 fn parse_toml(text: &str) -> Result<toml_edit::DocumentMut, String> {
-    text.parse::<toml_edit::DocumentMut>()
-        .map_err(|e| e.to_string().trim().to_string())
+    // toml_edit's own message prints the line that does not parse.
+    text.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        parse_problem(
+            "TOML",
+            e.span().map(|span| line_and_column(text, span.start)),
+        )
+    })
 }
 
 fn toml_entry_state(text: &str, name: &str, url: &str) -> Result<EntryState, String> {
@@ -626,12 +701,17 @@ fn toml_entry_state(text: &str, name: &str, url: &str) -> Result<EntryState, Str
     let same = entry
         .as_table_like()
         .is_some_and(|table| table.len() == 1 && entry_url == Some(url));
+    let carries_auth = entry
+        .as_table_like()
+        .is_some_and(|table| table.iter().any(|(key, _)| auth_bearing_key(key)));
     Ok(if same {
         EntryState::Same
-    } else if entry_url.is_some_and(|found| same_url(found, url)) {
-        EntryState::Different
-    } else {
+    } else if !entry_url.is_some_and(|found| same_url(found, url)) {
         EntryState::OtherUrl
+    } else if carries_auth {
+        EntryState::WithAuth
+    } else {
+        EntryState::Different
     })
 }
 
@@ -684,11 +764,13 @@ fn entry_state(format: &Format, text: &str, url: &str) -> Result<EntryState, Str
             );
             Ok(match json_entry(text, parent, SERVER_NAME)? {
                 None => EntryState::Absent,
+                // What Autter itself writes, to the letter.
                 Some(value) if value == desired => EntryState::Same,
-                Some(value) if json_entry_url(&value).is_some_and(|u| same_url(u, url)) => {
-                    EntryState::Different
+                Some(value) if !json_entry_url(&value).is_some_and(|u| same_url(u, url)) => {
+                    EntryState::OtherUrl
                 }
-                Some(_) => EntryState::OtherUrl,
+                Some(value) if json_entry_carries_auth(&value) => EntryState::WithAuth,
+                Some(_) => EntryState::Different,
             })
         }
         Format::Toml => toml_entry_state(text, SERVER_NAME, url),
@@ -724,7 +806,8 @@ pub enum Status {
     NotConnected,
     WouldDisconnect,
     NotInstalled,
-    /// An `autter` entry points at another URL; nothing was changed.
+    /// An `autter` entry points at another URL, or signs in its own way (a
+    /// header, a token); nothing was changed.
     NeedsAttention,
     /// Installed, but the person adds the entry: see `snippet`.
     Manual,
@@ -773,15 +856,55 @@ pub struct AgentReport {
 pub struct ApplyOptions {
     /// Report what would change; write and run nothing.
     pub dry_run: bool,
-    /// Replace an `autter` entry that points at another URL.
+    /// Replace an `autter` entry that points at another URL or carries a
+    /// sign-in of its own.
     pub force: bool,
 }
 
-/// Runs an agent's CLI; `Err` carries why it failed.
-pub type Runner<'a> = dyn FnMut(&[String]) -> Result<(), String> + 'a;
+/// Why an agent's CLI did not do what it was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFailure {
+    pub message: String,
+    /// The command was still running at its time limit and was stopped.
+    pub timed_out: bool,
+}
 
-/// Run a command, quietly, for an agent's own MCP management.
-pub fn run_command(argv: &[String]) -> Result<(), String> {
+impl From<String> for RunFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            timed_out: false,
+        }
+    }
+}
+
+impl From<&str> for RunFailure {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+impl std::fmt::Display for RunFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Runs an agent's CLI; `Err` carries why it failed.
+pub type Runner<'a> = dyn FnMut(&[String]) -> Result<(), RunFailure> + 'a;
+
+/// How long an agent's own CLI gets for one `mcp add` or `mcp remove`. They
+/// take a second or two; one that is still running after this is waiting for
+/// an answer nobody will give.
+const AGENT_CLI_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Run a command, quietly, for an agent's own MCP management: no stdin, and
+/// stopped (with everything it started) when it takes too long.
+pub fn run_command(argv: &[String]) -> Result<(), RunFailure> {
+    run_command_within(argv, AGENT_CLI_TIMEOUT)
+}
+
+fn run_command_within(argv: &[String], timeout: Duration) -> Result<(), RunFailure> {
     let (program, args) = argv.split_first().ok_or("no command")?;
     // npm-installed CLIs are `.cmd` shims on Windows, which only cmd runs.
     #[cfg(windows)]
@@ -796,10 +919,16 @@ pub fn run_command(argv: &[String]) -> Result<(), String> {
         command.args(args);
         command
     };
-    let output = command
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("could not run {program}: {e}"))?;
+    let output = match output_with_timeout(&mut command, timeout) {
+        Ok(output) => output,
+        Err(error) if is_timeout(&error) => {
+            return Err(RunFailure {
+                message: error.to_string(),
+                timed_out: true,
+            });
+        }
+        Err(error) => return Err(format!("could not run {program}: {error}").into()),
+    };
     if output.status.success() {
         return Ok(());
     }
@@ -813,7 +942,8 @@ pub fn run_command(argv: &[String]) -> Result<(), String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("exited with {}", output.status)))
+        .unwrap_or_else(|| format!("exited with {}", output.status))
+        .into())
 }
 
 /// Characters that would need quoting for a shell or `cmd /C`.
@@ -849,7 +979,34 @@ fn other_url_note(file: &Path, hint: &str) -> String {
     )
 }
 
+/// The same, for an entry on our URL that signs in its own way. Nothing of
+/// the entry is repeated: not the header, not its value.
+fn with_auth_note(file: &Path, hint: &str) -> String {
+    format!(
+        "{}: `{SERVER_NAME}` signs in with its own header or token; left unchanged ({hint})",
+        file.display()
+    )
+}
+
+/// The note for an entry `connect` keeps unless forced.
+fn kept_note(state: EntryState, file: &Path, hint: &str) -> String {
+    match state {
+        EntryState::WithAuth => with_auth_note(file, hint),
+        _ => other_url_note(file, hint),
+    }
+}
+
 const FORCE_HINT: &str = "run again with --force to replace it";
+/// For an entry with its own sign-in: say what forcing loses.
+const FORCE_AUTH_HINT: &str =
+    "run again with --force to replace it with the URL alone, which removes that sign-in";
+
+fn force_hint(state: EntryState) -> &'static str {
+    match state {
+        EntryState::WithAuth => FORCE_AUTH_HINT,
+        _ => FORCE_HINT,
+    }
+}
 
 /// Connect or disconnect one agent. `run` executes the agent's own CLI.
 pub fn apply(
@@ -934,7 +1091,9 @@ fn manual_connect(agent: McpAgent, url: &str, format: &Format, files: &[PathBuf]
         };
         match entry_state(format, &text, url) {
             Ok(EntryState::Absent) => {}
-            Ok(EntryState::Same | EntryState::Different) => {
+            // Theirs to write, and it points at this server: however it
+            // signs in, it is connected.
+            Ok(EntryState::Same | EntryState::Different | EntryState::WithAuth) => {
                 found_ours = true;
                 report.via.push(file.display().to_string());
             }
@@ -1001,13 +1160,15 @@ fn cli_step(
             report.via.push(file.display().to_string());
             return Ok(report);
         }
-        (Action::Connect, EntryState::OtherUrl) if !options.force => {
+        (Action::Connect, kept) if kept.kept_unless_forced() && !options.force => {
             let mut report = AgentReport::new(agent, Status::NeedsAttention);
-            report.notes.push(other_url_note(file, FORCE_HINT));
+            report.notes.push(kept_note(kept, file, force_hint(kept)));
             return Ok(report);
         }
         (Action::Connect, EntryState::Absent) => vec![add],
-        (Action::Connect, EntryState::Different | EntryState::OtherUrl) => vec![remove, add],
+        (Action::Connect, EntryState::Different | EntryState::WithAuth | EntryState::OtherUrl) => {
+            vec![remove, add]
+        }
         (Action::Disconnect, _) => vec![remove],
     };
     let (done, planned) = match action {
@@ -1036,6 +1197,20 @@ fn cli_step(
     for (index, argv) in commands.iter().enumerate() {
         match run(argv) {
             Ok(()) => report.via.push(format!("ran: {}", command_text(argv))),
+            // Stopped at its time limit: it was waiting for something, and
+            // what it did until then is unknown. The file is not edited
+            // behind its back; the agent is reported as failed.
+            Err(failure) if failure.timed_out => {
+                let mut failed = AgentReport::new(agent, Status::Failed);
+                failed.via = std::mem::take(&mut report.via);
+                failed.backups = std::mem::take(&mut report.backups);
+                failed.notes.push(format!(
+                    "`{}` {failure}; {} was not edited. Run that command yourself to see what it is waiting for, then run this one again.",
+                    command_text(argv),
+                    file.display()
+                ));
+                return Ok(failed);
+            }
             // Removing an old entry before adding ours may fail harmlessly.
             Err(_) if index < last => {}
             Err(error) => {
@@ -1087,10 +1262,11 @@ fn edit_files(
         };
         if action == Action::Connect
             && !options.force
-            && entry_state(format, &text, url) == Ok(EntryState::OtherUrl)
+            && let Ok(kept) = entry_state(format, &text, url)
+            && kept.kept_unless_forced()
         {
             needs_attention = true;
-            report.notes.push(other_url_note(file, FORCE_HINT));
+            report.notes.push(kept_note(kept, file, force_hint(kept)));
             continue;
         }
         let new_text = match edited(format, action, &text, url) {
@@ -1152,7 +1328,8 @@ fn edit_files(
 pub enum McpAuth {
     /// Only the URL: the agent signs the person in with OAuth.
     Oauth,
-    /// The entry carries an authorization header (or names a token variable).
+    /// The entry signs in its own way: headers, a token variable, an `env`
+    /// block.
     Token,
 }
 
@@ -1185,7 +1362,7 @@ fn inspect_entry(format: &Format, text: &str, url: &str) -> Result<Option<(bool,
         Format::Json { parent, .. } => Ok(json_entry(text, parent, SERVER_NAME)?.map(|entry| {
             (
                 json_entry_url(&entry).is_some_and(|found| same_url(found, url)),
-                has_authorization(entry.get("headers")),
+                json_entry_carries_auth(&entry),
             )
         })),
         Format::Toml => {
@@ -1202,19 +1379,7 @@ fn inspect_entry(format: &Format, text: &str, url: &str) -> Result<Option<(bool,
                 .get("url")
                 .and_then(|u| u.as_str())
                 .is_some_and(|found| same_url(found, url));
-            let header_table = |name: &str| {
-                entry
-                    .get(name)
-                    .and_then(|item| item.as_table_like())
-                    .is_some_and(|headers| {
-                        headers
-                            .iter()
-                            .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
-                    })
-            };
-            let token = entry.get("bearer_token_env_var").is_some()
-                || header_table("http_headers")
-                || header_table("env_http_headers");
+            let token = entry.iter().any(|(key, _)| auth_bearing_key(key));
             Ok(Some((matches, token)))
         }
     }
@@ -1363,7 +1528,7 @@ mod tests {
         }
     }
 
-    fn no_cli(_: &[String]) -> Result<(), String> {
+    fn no_cli(_: &[String]) -> Result<(), RunFailure> {
         panic!("no agent CLI may run when none is on PATH")
     }
 
@@ -1517,7 +1682,7 @@ mod tests {
         let mut env = env(home.path());
         env.on_path = |name| name == "claude";
         let mut ran: Vec<String> = Vec::new();
-        let mut runner = |argv: &[String]| -> Result<(), String> {
+        let mut runner = |argv: &[String]| -> Result<(), RunFailure> {
             ran.push(argv.join(" "));
             Ok(())
         };
@@ -1555,7 +1720,7 @@ mod tests {
         assert!(report.backups.is_empty());
         // Forced, it is removed first, then added again.
         ran.clear();
-        let mut runner = |argv: &[String]| -> Result<(), String> {
+        let mut runner = |argv: &[String]| -> Result<(), RunFailure> {
             ran.push(argv.join(" "));
             Ok(())
         };
@@ -1600,7 +1765,7 @@ mod tests {
         env.on_path = |name| name == "codex";
         fs::create_dir_all(home.path().join(".codex")).unwrap();
         let mut runner =
-            |_: &[String]| -> Result<(), String> { Err("unexpected argument '--url'".into()) };
+            |_: &[String]| -> Result<(), RunFailure> { Err("unexpected argument '--url'".into()) };
         let report = apply(
             McpAgent::Codex,
             Action::Connect,
@@ -2018,5 +2183,457 @@ mod tests {
         assert!(found.installed && !found.registered);
         assert_eq!(found.problems.len(), 1);
         assert_eq!(fs::read_to_string(&cursor).unwrap(), "{ not json");
+    }
+
+    /// Stands in for a personal access token in an entry somebody wrote.
+    const SECRET: &str = "atr_pat_unit_test_value";
+
+    fn forced() -> ApplyOptions {
+        ApplyOptions {
+            dry_run: false,
+            force: true,
+        }
+    }
+
+    #[test]
+    fn field_names_that_say_how_an_entry_signs_in() {
+        for key in [
+            "headers",
+            "Headers",
+            "http_headers",
+            "env_http_headers",
+            "requestHeaders",
+            "env",
+            "ENV",
+            "bearer_token_env_var",
+            "Authorization",
+            "auth",
+            "oauth",
+            "apiKey",
+            "api_key",
+            "api-key",
+            "access_token",
+            "clientSecret",
+            "password",
+            "credentials",
+            "cookie",
+        ] {
+            assert!(auth_bearing_key(key), "{key}");
+        }
+        // Everything Autter writes for any agent, and a few neighbours.
+        for key in [
+            "type",
+            "url",
+            "httpUrl",
+            "serverUrl",
+            "tools",
+            "enabled",
+            "disabled",
+            "timeout",
+            "environment_id",
+            "command",
+            "args",
+        ] {
+            assert!(!auth_bearing_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_json_entry_with_its_own_sign_in_needs_attention_until_forced() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let file = home.path().join(".cursor").join("mcp.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for entry in [
+            format!(r#"{{ "url": "{URL}", "headers": {{ "Authorization": "Bearer {SECRET}" }} }}"#),
+            // The same URL written with a trailing slash, and a token variable.
+            format!(r#"{{ "url": "{URL}/", "env": {{ "AUTTER_TOKEN": "{SECRET}" }} }}"#),
+            format!(r#"{{ "url": "{URL}", "requestHeaders": {{ "X-Api-Key": "{SECRET}" }} }}"#),
+            format!(r#"{{ "url": "{URL}", "apiKey": "{SECRET}" }}"#),
+        ] {
+            let original = format!("{{ \"mcpServers\": {{ \"autter\": {entry} }} }}\n");
+            fs::write(&file, &original).unwrap();
+            let report = connect(McpAgent::Cursor, &env);
+            assert_eq!(report.status, Status::NeedsAttention, "{entry}");
+            assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+            assert!(
+                report.notes[0].contains("signs in with its own header or token")
+                    && report.notes[0].contains("--force"),
+                "{:?}",
+                report.notes
+            );
+            // Nothing of the entry is repeated, least of all the token.
+            assert!(!format!("{report:?}").contains(SECRET), "{report:?}");
+            assert!(!format!("{report:?}").contains("Authorization"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            assert_eq!(backups_of(&file), 0);
+            let found = status(McpAgent::Cursor, URL, &env);
+            assert!(found.registered && found.url_matches, "{entry}");
+            assert_eq!(found.auth, Some(McpAuth::Token), "{entry}");
+            assert!(!serde_json::to_string(&found).unwrap().contains(SECRET));
+        }
+        // Forced: the entry becomes the URL alone, and the file as it was is
+        // kept as a backup.
+        let report = apply(
+            McpAgent::Cursor,
+            Action::Connect,
+            URL,
+            &env,
+            forced(),
+            &mut no_cli,
+        );
+        assert_eq!(report.status, Status::Connected);
+        assert_eq!(backups_of(&file), 1);
+        assert!(
+            fs::read_to_string(&report.backups[0])
+                .unwrap()
+                .contains(SECRET)
+        );
+        let entry = &read_json(&file)["mcpServers"]["autter"];
+        assert_eq!(entry["url"], URL);
+        assert!(!fs::read_to_string(&file).unwrap().contains(SECRET));
+        // What `connect` wrote itself is never "its own sign-in".
+        assert_eq!(
+            connect(McpAgent::Cursor, &env).status,
+            Status::AlreadyConnected
+        );
+        assert_eq!(backups_of(&file), 1);
+    }
+
+    #[test]
+    fn what_connect_writes_is_already_connected_the_next_time() {
+        for agent in McpAgent::ALL {
+            if agent.manual() {
+                continue;
+            }
+            let home = TempDir::new().unwrap();
+            let env = env(home.path());
+            for file in agent.config_files(&env) {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+            }
+            let first = connect(agent, &env);
+            if first.status == Status::NotInstalled {
+                continue;
+            }
+            assert_eq!(first.status, Status::Connected, "{}", agent.id());
+            let again = connect(agent, &env);
+            assert_eq!(again.status, Status::AlreadyConnected, "{}", agent.id());
+            assert_eq!(status(agent, URL, &env).auth, Some(McpAuth::Oauth));
+        }
+    }
+
+    #[test]
+    fn a_jsonc_entry_with_its_own_sign_in_is_left_with_its_comments() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let user = home.path().join("vscode-user");
+        fs::create_dir_all(&user).unwrap();
+        let file = user.join("mcp.json");
+        // Comments and trailing commas, as VS Code allows.
+        let original = format!(
+            "{{\n\t// set up by IT: do not edit\n\t\"servers\": {{\n\t\t\"autter\": {{\n\t\t\t\"type\": \"http\",\n\t\t\t\"url\": \"{URL}\",\n\t\t\t\"headers\": {{ \"Authorization\": \"Bearer {SECRET}\" }}, // rotated monthly\n\t\t}},\n\t}},\n}}\n"
+        );
+        fs::write(&file, &original).unwrap();
+        let report = connect(McpAgent::VsCode, &env);
+        assert_eq!(report.status, Status::NeedsAttention, "{:?}", report.notes);
+        assert!(
+            report.notes[0].contains("signs in with its own header or token"),
+            "{:?}",
+            report.notes
+        );
+        assert!(!format!("{report:?}").contains(SECRET));
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(backups_of(&file), 0);
+        assert_eq!(
+            status(McpAgent::VsCode, URL, &env).auth,
+            Some(McpAuth::Token)
+        );
+
+        let report = apply(
+            McpAgent::VsCode,
+            Action::Connect,
+            URL,
+            &env,
+            forced(),
+            &mut no_cli,
+        );
+        assert_eq!(report.status, Status::Connected, "{:?}", report.notes);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("// set up by IT: do not edit"), "{text}");
+        assert!(!text.contains(SECRET), "{text}");
+        assert_eq!(
+            read_json(&file)["servers"]["autter"],
+            json!({ "type": "http", "url": URL })
+        );
+    }
+
+    #[test]
+    fn a_toml_entry_with_its_own_sign_in_needs_attention_until_forced() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+        let file = home.path().join(".codex").join("config.toml");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for auth in [
+            "bearer_token_env_var = \"AUTTER_TOKEN\"".to_string(),
+            format!("http_headers = {{ Authorization = \"Bearer {SECRET}\" }}"),
+            "env_http_headers = { Authorization = \"AUTTER_AUTH\" }".to_string(),
+            format!("\n[mcp_servers.autter.http_headers]\nAuthorization = \"Bearer {SECRET}\""),
+            format!("\n[mcp_servers.autter.env]\nAUTTER_TOKEN = \"{SECRET}\""),
+        ] {
+            let original = format!(
+                "# my settings\nmodel = \"gpt-5\"\n\n[mcp_servers.autter]\nurl = \"{URL}\" # ours\n{auth}\n\n[profiles.fast]\nmodel = \"gpt-5-mini\"\n"
+            );
+            fs::write(&file, &original).unwrap();
+            assert_eq!(
+                toml_entry_state(&original, SERVER_NAME, URL).unwrap(),
+                EntryState::WithAuth,
+                "{auth}"
+            );
+            let report = connect(McpAgent::Codex, &env);
+            assert_eq!(report.status, Status::NeedsAttention, "{auth}");
+            assert!(
+                report.notes[0].contains("signs in with its own header or token")
+                    && report.notes[0].contains("--force"),
+                "{:?}",
+                report.notes
+            );
+            assert!(!format!("{report:?}").contains(SECRET), "{report:?}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), original);
+            assert_eq!(backups_of(&file), 0);
+            let found = status(McpAgent::Codex, URL, &env);
+            assert!(found.registered && found.url_matches);
+            assert_eq!(found.auth, Some(McpAuth::Token), "{auth}");
+        }
+        // Another field that is not a sign-in is still just rewritten.
+        let plain = format!("[mcp_servers.autter]\nurl = \"{URL}\"\nstartup_timeout_sec = 20\n");
+        assert_eq!(
+            toml_entry_state(&plain, SERVER_NAME, URL).unwrap(),
+            EntryState::Different
+        );
+        // Forced.
+        let report = apply(
+            McpAgent::Codex,
+            Action::Connect,
+            URL,
+            &env,
+            forced(),
+            &mut no_cli,
+        );
+        assert_eq!(report.status, Status::Connected, "{:?}", report.notes);
+        assert_eq!(report.backups.len(), 1);
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# my settings\n"), "{text}");
+        assert!(
+            !text.contains(SECRET) && !text.contains("AUTTER_TOKEN"),
+            "{text}"
+        );
+        assert_eq!(
+            toml_entry_state(&text, SERVER_NAME, URL).unwrap(),
+            EntryState::Same
+        );
+        assert_eq!(
+            connect(McpAgent::Codex, &env).status,
+            Status::AlreadyConnected
+        );
+    }
+
+    #[test]
+    fn an_agent_cli_is_not_run_over_an_entry_with_its_own_sign_in() {
+        let home = TempDir::new().unwrap();
+        let mut env = env(home.path());
+        env.on_path = |name| name == "claude";
+        let file = home.path().join(".claude.json");
+        let original = format!(
+            "{{\"mcpServers\":{{\"autter\":{{\"type\":\"http\",\"url\":\"{URL}\",\"headers\":{{\"Authorization\":\"Bearer {SECRET}\"}}}}}}}}"
+        );
+        fs::write(&file, &original).unwrap();
+        // `no_cli` panics if anything is run.
+        let report = connect(McpAgent::ClaudeCode, &env);
+        assert_eq!(report.status, Status::NeedsAttention);
+        assert!(
+            report.notes[0].contains("signs in with its own header or token")
+                && report.notes[0].contains("removes that sign-in"),
+            "{:?}",
+            report.notes
+        );
+        assert!(!format!("{report:?}").contains(SECRET));
+        assert!(report.backups.is_empty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+        // Forced, the CLI removes it and adds ours.
+        let mut ran: Vec<String> = Vec::new();
+        let mut runner = |argv: &[String]| -> Result<(), RunFailure> {
+            ran.push(argv.join(" "));
+            Ok(())
+        };
+        let report = apply(
+            McpAgent::ClaudeCode,
+            Action::Connect,
+            URL,
+            &env,
+            forced(),
+            &mut runner,
+        );
+        assert_eq!(report.status, Status::Connected);
+        assert_eq!(report.backups.len(), 1);
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert_eq!(ran[0], "claude mcp remove autter --scope user");
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_reported_by_position_only() {
+        let home = TempDir::new().unwrap();
+        let env = env(home.path());
+
+        // JSON: the broken line is the one that holds the token.
+        let cursor = home.path().join(".cursor").join("mcp.json");
+        fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        let broken = format!(
+            "{{\n  \"mcpServers\": {{\n    \"gh\": {{ \"headers\": {{ \"Authorization\": \"Bearer {SECRET}\\q\" \"x\" }} }}\n  }}\n}}\n"
+        );
+        fs::write(&cursor, &broken).unwrap();
+        let found = status(McpAgent::Cursor, URL, &env);
+        assert_eq!(found.problems.len(), 1);
+        assert!(
+            found.problems[0].ends_with("is not valid JSON (line 3, column 44)")
+                || found.problems[0].contains("is not valid JSON (line 3, column "),
+            "{:?}",
+            found.problems
+        );
+        assert!(!found.problems[0].contains(SECRET), "{:?}", found.problems);
+        assert!(
+            !found.problems[0].contains("Bearer"),
+            "{:?}",
+            found.problems
+        );
+        let report = connect(McpAgent::Cursor, &env);
+        assert_eq!(report.status, Status::Failed);
+        let said = format!("{report:?}");
+        assert!(
+            said.contains("is not valid JSON (line 3, column "),
+            "{said}"
+        );
+        assert!(!said.contains(SECRET) && !said.contains("Bearer"), "{said}");
+        assert_eq!(fs::read_to_string(&cursor).unwrap(), broken);
+
+        // An escape that is not one: the parser's own message would quote it.
+        assert_eq!(
+            parse_json("{ \"a\": \"\\uZZ9Z secret\" }")
+                .map(|_| ())
+                .unwrap_err(),
+            "is not valid JSON (line 1, column 9)"
+        );
+
+        // TOML: toml_edit's own message prints the whole line.
+        let codex = home.path().join(".codex").join("config.toml");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let broken = format!(
+            "model = \"gpt-5\"\n\n[mcp_servers.gh]\nhttp_headers = {{ Authorization = \"Bearer {SECRET}\" \n"
+        );
+        fs::write(&codex, &broken).unwrap();
+        let found = status(McpAgent::Codex, URL, &env);
+        assert_eq!(found.problems.len(), 1);
+        assert!(
+            found.problems[0].contains("is not valid TOML (line 4, column "),
+            "{:?}",
+            found.problems
+        );
+        assert!(!found.problems[0].contains(SECRET), "{:?}", found.problems);
+        assert!(
+            !found.problems[0].contains("http_headers"),
+            "{:?}",
+            found.problems
+        );
+        let report = connect(McpAgent::Codex, &env);
+        assert_eq!(report.status, Status::Failed);
+        let said = format!("{report:?}");
+        assert!(
+            said.contains("is not valid TOML (line 4, column "),
+            "{said}"
+        );
+        assert!(
+            !said.contains(SECRET) && !said.contains("http_headers"),
+            "{said}"
+        );
+        assert_eq!(fs::read_to_string(&codex).unwrap(), broken);
+    }
+
+    #[test]
+    fn positions_are_one_based_lines_and_columns_in_characters() {
+        assert_eq!(line_and_column("abc", 0), (1, 1));
+        assert_eq!(line_and_column("abc\ndef", 5), (2, 2));
+        assert_eq!(line_and_column("a\r\nb = ", 7), (2, 5));
+        // Past the end, and inside a character: never a panic.
+        assert_eq!(line_and_column("é", 1), (1, 1));
+        assert_eq!(line_and_column("é = ", 99), (1, 5));
+    }
+
+    /// A command that never finishes on its own, started through a shell the
+    /// way an npm-installed CLI is on Windows.
+    fn hanging_command() -> Vec<String> {
+        let argv: &[&str] = if cfg!(windows) {
+            &["ping", "-n", "60", "127.0.0.1"]
+        } else {
+            &["sh", "-c", "sleep 60; true"]
+        };
+        argv.iter().map(|part| part.to_string()).collect()
+    }
+
+    #[test]
+    fn an_agent_cli_that_never_finishes_is_stopped() {
+        let started = std::time::Instant::now();
+        let failure = run_command_within(&hanging_command(), Duration::from_secs(1)).unwrap_err();
+        assert!(failure.timed_out, "{failure}");
+        assert!(
+            failure
+                .message
+                .contains("did not finish within 1 seconds and was stopped"),
+            "{failure}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        // An ordinary failure is not a timeout.
+        let missing = run_command_within(
+            &["autter-test-no-such-program".to_string()],
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(!missing.timed_out, "{missing}");
+    }
+
+    #[test]
+    fn a_timed_out_agent_cli_is_a_failed_step_and_the_file_is_not_edited() {
+        let home = TempDir::new().unwrap();
+        let mut env = env(home.path());
+        env.on_path = |name| name == "codex";
+        fs::create_dir_all(home.path().join(".codex")).unwrap();
+        let mut runner = |_: &[String]| -> Result<(), RunFailure> {
+            Err(RunFailure {
+                message: "did not finish within 30 seconds and was stopped".to_string(),
+                timed_out: true,
+            })
+        };
+        let report = apply(
+            McpAgent::Codex,
+            Action::Connect,
+            URL,
+            &env,
+            ApplyOptions::default(),
+            &mut runner,
+        );
+        assert_eq!(report.status, Status::Failed);
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        assert!(
+            report.notes[0].starts_with("`codex mcp add ")
+                && report.notes[0].contains("did not finish within 30 seconds and was stopped")
+                && report.notes[0].contains("was not edited"),
+            "{:?}",
+            report.notes
+        );
+        // Unlike a CLI that fails, there is no fallback to editing the file.
+        assert!(!home.path().join(".codex/config.toml").exists());
     }
 }

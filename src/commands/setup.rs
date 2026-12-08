@@ -21,12 +21,19 @@
 //!   and repository names are data fields and are never put into them, so a
 //!   name cannot become an instruction to the agent.
 //! * No device code, token or key is ever printed.
-//! * `setup begin` and `setup wait` do nothing against an API or web app at a
-//!   non-default address unless `--allow-custom-api` says the person set it.
-//! * Nothing reads stdin, opens a browser or waits longer than its timeout.
+//! * No subcommand (nor `autter org`, `autter connect`, `autter login
+//!   --json`) does anything against an API or web app at a non-default
+//!   address unless `--allow-custom-api` says the person set it: the
+//!   address may come from a file or a variable of the project the agent
+//!   happens to be in. `next.run` carries the flag once it was given.
+//! * Nothing reads stdin, opens a browser or waits longer than its timeout
+//!   (`setup wait` by at most [`MIN_POLL_SECS`], so a slow answer to the
+//!   last poll is not lost).
 
 use crate::api::client::{ApiContext, AuthLoadIssue};
-use crate::auth::client::{DeviceCodeError, DevicePoll, DeviceRequest, device_name};
+use crate::auth::client::{
+    DeviceCodeError, DevicePoll, DevicePollReply, DeviceRequest, device_name,
+};
 use crate::auth::identity::{TokenIdentity, extract_identity_from_access_token};
 use crate::auth::pending_login::{
     PURPOSE_AGENT_SETUP, PURPOSE_LOGIN, PendingLogin, PendingLoginStore, SetupAgentStore,
@@ -48,22 +55,66 @@ const MAX_WAIT_SECS: u64 = 600;
 /// The agent id sent when `setup begin` is run without `--agent` and none
 /// was given to an earlier run.
 const DEFAULT_AGENT: &str = "other";
-/// The flag that lets `setup begin` and `setup wait` use a non-default API.
-const ALLOW_CUSTOM_API: &str = "--allow-custom-api";
+/// The flag that lets the commands a coding agent drives use a non-default
+/// API or web app address.
+pub(crate) const ALLOW_CUSTOM_API: &str = "--allow-custom-api";
 /// How long `setup begin` waits to learn which workspace owns the repository.
 const REPOSITORY_LOOKUP_SECS: u64 = 8;
+/// The shortest and longest time one approval poll's HTTP request may take.
+/// The floor is why `setup wait --timeout N` can return up to this many
+/// seconds after N: an approval the server answered slowly near the deadline
+/// must still be read, or the code is spent and the person approves twice.
+pub(crate) const MIN_POLL_SECS: u64 = 15;
+const MAX_POLL_SECS: u64 = 30;
+/// The longest pause between polls a 429 or `slow_down` can stretch to.
+const MAX_POLL_INTERVAL_SECS: u64 = 60;
+/// How long one `setup begin` waits for another that is asking the server
+/// for a request: a little more than that request's own timeout.
+const BEGIN_LOCK_PATIENCE: Duration = Duration::from_secs(35);
 
 /// The text of every `next` field. Constants only: nothing here is built from
 /// a name the server, the repository or the person supplied.
 pub(crate) mod next {
-    pub const RUN_BEGIN: &str = "autter setup begin --json";
-    pub const RUN_WAIT: &str = "autter setup wait --json --timeout 90";
+    /// The commands `next.run` can name. Each also exists with
+    /// `--allow-custom-api` at its end ([`with_custom_api`]): still a
+    /// constant, built here and nowhere else.
+    macro_rules! run_commands {
+        ($($name:ident = $text:literal;)*) => {
+            $(pub const $name: &str = $text;)*
+            const WITH_CUSTOM_API: &[(&str, &str)] = &[
+                $(($text, concat!($text, " --allow-custom-api")),)*
+            ];
+        };
+    }
+    run_commands! {
+        RUN_BEGIN = "autter setup begin --json";
+        RUN_WAIT = "autter setup wait --json --timeout 90";
+        RUN_APPLY = "autter setup apply --json --yes";
+        RUN_LOGIN = "autter login --json";
+        RUN_STATUS = "autter setup status --json";
+        RUN_STATUS_WAIT_GITHUB = "autter setup status --json --wait github --timeout 90";
+        RUN_STATUS_WAIT_REPOSITORIES = "autter setup status --json --wait repositories --timeout 90";
+        RUN_STATUS_WAIT_RUNTIME = "autter setup status --json --wait runtime --timeout 90";
+        RUN_STATUS_WAIT_SLACK = "autter setup status --json --wait slack --timeout 90";
+        RUN_STATUS_WAIT_ISSUES = "autter setup status --json --wait issues --timeout 90";
+        RUN_SWITCH_WORKSPACE = "autter setup begin --json --switch-workspace";
+        RUN_ORG_LIST = "autter org list --json";
+        RUN_CONNECT_LIST = "autter connect list --json";
+    }
     /// After a `setup begin --allow-custom-api`: the person confirmed the
     /// address for this sign-in, so its wait carries the flag too.
     pub const RUN_WAIT_CUSTOM_API: &str =
         "autter setup wait --json --timeout 90 --allow-custom-api";
-    pub const RUN_APPLY: &str = "autter setup apply --json --yes";
-    pub const RUN_LOGIN: &str = "autter login --json";
+
+    /// `command` as it has to be run against a non-default API: the person
+    /// confirmed the address for the command that printed it, so the next
+    /// one carries `--allow-custom-api` too and is not refused.
+    pub fn with_custom_api(command: &'static str) -> &'static str {
+        WITH_CUSTOM_API
+            .iter()
+            .find(|(plain, _)| *plain == command)
+            .map_or(command, |(_, custom)| *custom)
+    }
 
     pub const TELL_APPROVE: &str =
         "Open the link, sign in or create your account, and approve this device.";
@@ -72,7 +123,10 @@ pub(crate) mod next {
     pub const TELL_DENIED: &str =
         "The request was denied in the browser. Nothing was signed in on this machine.";
     pub const TELL_BAD_HOST: &str = "Stop. The server answered with a sign-in link on a host that is not Autter's web app. The link was not printed and no request was kept.";
-    pub const TELL_NON_DEFAULT_API: &str = "Stop. This machine is set to use Autter at a non-default address: the API in `api.base`, or a web app address set with AUTTER_WEB_URL. No sign-in was started and no link was printed. Ask the person whether they set that address themselves; only if they confirm, run the same command with --allow-custom-api.";
+    pub const TELL_NON_DEFAULT_API: &str = "Stop. This machine is set to use Autter at a non-default address: the API in `api.base`, or a web app address set with AUTTER_WEB_URL. Nothing was started, changed or sent, and no link was printed. Ask the person whether they set that address themselves; only if they confirm, run the same command with --allow-custom-api. Every later command of this setup needs the flag too; `next.run` carries it.";
+    pub const TELL_API_UNAVAILABLE: &str = "Autter's API is not answering properly right now. The sign-in request is still open: do not start a new one. Wait a minute, then run the same command again.";
+    pub const TELL_WAIT_RATE_LIMITED: &str = "Autter's API is limiting requests from this network. The sign-in request is still open: do not start a new one. Wait a minute, then run the same command again.";
+    pub const TELL_POLL_REFUSED: &str = "Autter's API refused to check the approval, for a reason this CLI does not know. The sign-in request was dropped and nothing was signed in on this machine.";
     pub const TELL_NETWORK: &str =
         "Autter's API could not be reached. Check the network, then run the same command again.";
     pub const TELL_RATE_LIMITED: &str =
@@ -90,16 +144,6 @@ pub(crate) mod next {
     pub const TELL_SIGNED_OUT: &str = "This machine is not signed in to Autter.";
 
     // setup status
-    pub const RUN_STATUS: &str = "autter setup status --json";
-    pub const RUN_STATUS_WAIT_GITHUB: &str =
-        "autter setup status --json --wait github --timeout 90";
-    pub const RUN_STATUS_WAIT_REPOSITORIES: &str =
-        "autter setup status --json --wait repositories --timeout 90";
-    pub const RUN_STATUS_WAIT_RUNTIME: &str =
-        "autter setup status --json --wait runtime --timeout 90";
-    pub const RUN_STATUS_WAIT_SLACK: &str = "autter setup status --json --wait slack --timeout 90";
-    pub const RUN_STATUS_WAIT_ISSUES: &str =
-        "autter setup status --json --wait issues --timeout 90";
     pub const TELL_GITHUB: &str = "GitHub is not connected yet. The person installs the Autter GitHub App from the setup page: give them the `action_url` of the `github` connection.";
     pub const TELL_NEEDS_ATTENTION: &str = "A connection needs attention (see `connections`). The person fixes it from its `action_url`.";
     pub const TELL_REMOTE_UNAVAILABLE: &str = "This Autter server does not report what the workspace has connected, so only this machine's part is shown. The person can check the rest in the dashboard.";
@@ -110,9 +154,6 @@ pub(crate) mod next {
     ];
 
     // org, connect
-    pub const RUN_SWITCH_WORKSPACE: &str = "autter setup begin --json --switch-workspace";
-    pub const RUN_ORG_LIST: &str = "autter org list --json";
-    pub const RUN_CONNECT_LIST: &str = "autter connect list --json";
     pub const TELL_SWITCH_NEEDS_APPROVAL: &str = "Changing workspace needs a new approval in the browser: the person picks the workspace on the approval page. Nothing was changed.";
     pub const TELL_SWITCHED_UNTIL_REFRESH: &str = "This machine now uses that workspace. It is signed in with a personal access token, so the choice lasts until the access token is renewed (about an hour); a new browser approval makes it last.";
     pub const TELL_WORKSPACE_NOT_FOUND: &str =
@@ -157,6 +198,17 @@ impl Next {
         self.run = Some(command);
         self
     }
+
+    /// `self` as an answer about `api` gives it: against a non-default API
+    /// the command in `run` carries `--allow-custom-api`. The answer could
+    /// only be made because the flag was given, so the person has confirmed
+    /// the address; without the flag the next command would be refused.
+    pub(crate) fn for_api(mut self, api: &Api) -> Self {
+        if !api.default {
+            self.run = self.run.map(next::with_custom_api);
+        }
+        self
+    }
 }
 
 /// Which API this CLI talks to. `default` is false when an environment
@@ -170,13 +222,21 @@ pub(crate) struct Api {
 impl Api {
     pub(crate) fn current() -> Self {
         let base = crate::config::Config::fresh().api_base_url().to_string();
-        let web_overridden =
-            std::env::var("AUTTER_WEB_URL").is_ok_and(|value| !value.trim().is_empty());
-        let default = normalize_api_base(&base)
-            == normalize_api_base(crate::config::DEFAULT_API_BASE_URL)
-            && !web_overridden;
+        let default = is_default_api(&base, std::env::var("AUTTER_WEB_URL").ok().as_deref());
         Self { base, default }
     }
+}
+
+/// Whether `api_base` is Autter's own API and the web app address is not
+/// overridden. `web_url` is `AUTTER_WEB_URL`: unset, empty, or naming the
+/// default web app, it overrides nothing.
+fn is_default_api(api_base: &str, web_url: Option<&str>) -> bool {
+    let default_web = normalize_api_base(crate::commands::login::DEFAULT_WEB_APP_URL);
+    let web_overridden = web_url
+        .map(normalize_api_base)
+        .is_some_and(|web| !web.is_empty() && !web.eq_ignore_ascii_case(default_web));
+    normalize_api_base(api_base) == normalize_api_base(crate::config::DEFAULT_API_BASE_URL)
+        && !web_overridden
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -478,11 +538,13 @@ pub(crate) fn handle_login_json(args: &[String], open_browser: bool) {
     const COMMAND: &str = "login";
     arg_parser::merge_json_flag_from(args);
     let mut timeout = DEFAULT_WAIT_SECS;
+    let mut allow_custom_api = false;
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
             "--json" | "--no-browser" => {}
+            ALLOW_CUSTOM_API => allow_custom_api = true,
             "--timeout" => {
                 index += 1;
                 timeout = finish(COMMAND, parse_timeout(args.get(index).map(String::as_str)));
@@ -500,6 +562,10 @@ pub(crate) fn handle_login_json(args: &[String], open_browser: bool) {
         index += 1;
     }
 
+    // `autter login --json` is new with agent-driven setup and follows its
+    // rule. Plain `autter login`, at a terminal, is as it always was.
+    finish(COMMAND, require_default_api(allow_custom_api));
+
     let api = Api::current();
     let has_open_request = PendingLoginStore::new()
         .load()
@@ -509,7 +575,10 @@ pub(crate) fn handle_login_json(args: &[String], open_browser: bool) {
             record.is_for_api(&api.base) && !record.is_expired(chrono::Utc::now().timestamp())
         });
     let result = match signed_in_answer(COMMAND, Flow::Login, &api) {
-        Ok(Some(answer)) => Ok(answer),
+        Ok(Some(answer)) => {
+            forget_request_once_signed_in();
+            Ok(answer)
+        }
         Ok(None) if has_open_request => wait(COMMAND, Flow::Login, timeout),
         Ok(None) => begin(
             COMMAND,
@@ -522,7 +591,7 @@ pub(crate) fn handle_login_json(args: &[String], open_browser: bool) {
         ),
         Err(failure) => Err(failure),
     };
-    print_answer(&finish(COMMAND, result));
+    print_answer(finish(COMMAND, result));
 }
 
 fn run_begin(args: &[String]) {
@@ -568,23 +637,40 @@ fn run_begin(args: &[String]) {
         Some(agent) => remembered.save(agent),
         None => options.agent = remembered.load(),
     }
-    print_answer(&finish(COMMAND, begin(COMMAND, Flow::Setup, &options)));
+    print_answer(finish(COMMAND, begin(COMMAND, Flow::Setup, &options)));
 }
 
-/// Refuse to sign in against an API or web app at a non-default address
+/// Refuse to do anything against an API or web app at a non-default address
 /// unless the caller passed `--allow-custom-api`. An agent cannot tell an
 /// address the person configured from one a hostile file or environment
-/// injected (the person would then sign in to a look-alike), so the default
-/// is to stop before any request is made or any link is printed.
-fn require_default_api(allow_custom_api: bool) -> Result<(), Failure> {
+/// injected: the person would sign in to a look-alike, the stored sign-in
+/// would be sent to it, or its `/mcp` would be written into every agent's
+/// configuration. So the default is to stop before any request is made, any
+/// file is changed or any link is printed. Every command that is new with
+/// agent-driven setup calls this right after its usage check; the commands
+/// that existed before (`autter login`, `autter mcp connect`, `autter
+/// onboard`) do not.
+pub(crate) fn require_default_api(allow_custom_api: bool) -> Result<(), Failure> {
     if allow_custom_api || Api::current().default {
         return Ok(());
     }
     Err(Failure::new(
         ErrorKind::NonDefaultApi,
-        "This machine is set to use Autter at a non-default address, so nothing was started. If you set that address yourself, run the same command with --allow-custom-api.",
+        "This machine is set to use Autter at a non-default address, so nothing was started or changed. If you set that address yourself, run the same command with --allow-custom-api.",
         Next::tell(next::TELL_NON_DEFAULT_API),
     ))
+}
+
+/// `args` without `--allow-custom-api`, and whether it was there: for the
+/// commands that parse the rest of their arguments themselves.
+pub(crate) fn take_allow_custom_api(args: &[String]) -> (Vec<String>, bool) {
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|arg| arg.as_str() != ALLOW_CUSTOM_API)
+        .cloned()
+        .collect();
+    let given = rest.len() != args.len();
+    (rest, given)
 }
 
 fn run_wait(args: &[String]) {
@@ -616,7 +702,7 @@ fn run_wait(args: &[String]) {
     // The same rule as `setup begin`, whoever made the pending request
     // (`autter login --json` makes one without asking).
     finish(COMMAND, require_default_api(allow_custom_api));
-    print_answer(&finish(COMMAND, wait(COMMAND, Flow::Setup, timeout)));
+    print_answer(finish(COMMAND, wait(COMMAND, Flow::Setup, timeout)));
 }
 
 /// The agent's self-reported id: lowercase letters, digits and `-`, at most
@@ -651,6 +737,9 @@ pub(crate) fn finish<T>(command: &'static str, result: Result<T, Failure>) -> T 
         Ok(value) => value,
         Err(failure) => {
             let api = Api::current();
+            // A failure that names a next command was only reached with
+            // `--allow-custom-api` when the API is not the default one.
+            let next = failure.next.clone().for_api(&api);
             output::fail_with(
                 failure.kind,
                 &failure.message,
@@ -658,19 +747,20 @@ pub(crate) fn finish<T>(command: &'static str, result: Result<T, Failure>) -> T 
                     command,
                     state: failure.kind.code(),
                     api: &api,
-                    next: &failure.next,
+                    next: &next,
                 }),
             )
         }
     }
 }
 
-fn print_answer(answer: &Answer) {
+fn print_answer(mut answer: Answer) {
+    answer.next = answer.next.for_api(&answer.api);
     if arg_parser::json() {
-        output::print_json(answer);
+        output::print_json(&answer);
         return;
     }
-    print!("{}", render(answer));
+    print!("{}", render(&answer));
 }
 
 /// The answer for a person who ran the command without `--json`.
@@ -744,11 +834,16 @@ pub(crate) fn begin(
     if !options.switch_workspace
         && let Some(answer) = signed_in_answer(command, flow, &api)?
     {
+        forget_request_once_signed_in();
         return Ok(answer);
     }
 
     let web_url = crate::commands::login::web_app_url();
     let store = PendingLoginStore::new();
+    // One command at a time asks the server for a request: a second one
+    // started at the same moment waits here, then finds the first one's
+    // record below and shows the same link. Held until this function returns.
+    let _lock = store.lock(BEGIN_LOCK_PATIENCE);
     let now = chrono::Utc::now().timestamp();
     if let Some(record) = store.load().map_err(Failure::runtime)?
         && record.is_for_api(&api.base)
@@ -801,6 +896,8 @@ pub(crate) fn begin(
         interval: response.interval.max(1),
         api_base: api.base.clone(),
         purpose: flow.purpose().to_string(),
+        // `autter login --json` only gets here signed out.
+        switch_workspace: options.switch_workspace && flow == Flow::Setup,
     };
     store.save(&record).map_err(|error| {
         Failure::runtime(format!(
@@ -811,6 +908,23 @@ pub(crate) fn begin(
         let _ = crate::commands::login::open_browser(&record.verification_uri_complete);
     }
     Ok(approval_answer(command, flow, api, &record))
+}
+
+/// This machine is signed in: a sign-in request still on disk has nothing
+/// left to do, and its device code is a secret for as long as the server
+/// accepts it. Dropped, unless it is a `--switch-workspace` request, which
+/// is made while signed in and waited for afterwards; that one goes when it
+/// expires.
+fn forget_request_once_signed_in() {
+    forget_finished_request(&PendingLoginStore::new(), chrono::Utc::now().timestamp());
+}
+
+fn forget_finished_request(store: &PendingLoginStore, now: i64) {
+    if let Ok(Some(record)) = store.load()
+        && (!record.switch_workspace || record.is_expired(now))
+    {
+        let _ = store.clear();
+    }
 }
 
 fn approval_answer(command: &'static str, flow: Flow, api: Api, record: &PendingLogin) -> Answer {
@@ -895,12 +1009,25 @@ pub(crate) fn wait(
     let mut interval = u64::from(record.interval.max(1));
     let mut first = true;
     let mut server_answered = false;
-    let mut transport_error: Option<String> = None;
+    let mut unanswered: Option<Unanswered> = None;
 
     loop {
-        // A request never outlives the time that is left by much.
+        // A request never outlives the time that is left by much, and never
+        // gets less than MIN_POLL_SECS: an approval the server is slow to
+        // hand out near the deadline must still be read here. Giving up on
+        // it would spend the code, and the person would approve twice.
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
-        match client.poll_device_token_once(&record.device_code, remaining.clamp(5, 30)) {
+        let reply = client.poll_device_token(&record.device_code, poll_timeout_secs(remaining));
+        let step = poll_step(&reply, interval, first);
+        interval = step.interval;
+        if let Some(why) = step.unanswered {
+            // A 5xx or a 429, whatever its body: the server could not answer
+            // just now. The request is still open; keep polling.
+            unanswered = Some(why);
+        }
+        match reply.poll {
+            // Whatever the body said, it was not about the request.
+            _ if step.keep_polling => {}
             DevicePoll::Approved(creds) => {
                 // Signed in only once the credentials are safely stored.
                 let stored = CredentialStore::new().store(&creds);
@@ -929,15 +1056,8 @@ pub(crate) fn wait(
                     next,
                 });
             }
-            DevicePoll::Pending => server_answered = true,
-            DevicePoll::SlowDown => {
-                server_answered = true;
-                // An earlier `wait` may have polled a moment ago; only a
-                // repeat in this run means the interval is too short.
-                if !first {
-                    interval += 5;
-                }
-            }
+            // `poll_step` already lengthened the interval for a slow_down.
+            DevicePoll::Pending | DevicePoll::SlowDown => server_answered = true,
             DevicePoll::Denied => {
                 let _ = store.clear();
                 return Err(Failure::new(
@@ -954,10 +1074,22 @@ pub(crate) fn wait(
                 let _ = store.clear();
                 return Err(expired());
             }
-            DevicePoll::Transport(message) => transport_error = Some(message),
+            DevicePoll::Transport(message) => {
+                unanswered = Some(Unanswered::Unreachable(message));
+            }
             DevicePoll::Failed(_) => {
-                return Err(Failure::runtime(
-                    "Autter's API refused the sign-in poll for a reason this CLI does not know.",
+                // An answer about this request that is not one of the
+                // protocol's: it will not turn into an approval. The device
+                // code is not kept for a request that cannot be finished.
+                let _ = store.clear();
+                return Err(Failure::new(
+                    ErrorKind::Runtime,
+                    "Autter's API refused the sign-in poll for a reason this CLI does not know. The sign-in request was dropped.",
+                    Next {
+                        tell_user: Some(next::TELL_POLL_REFUSED),
+                        ask_user: Some(next::ASK_NEW_REQUEST),
+                        ..Next::default()
+                    },
                 ));
             }
         }
@@ -967,19 +1099,37 @@ pub(crate) fn wait(
             let _ = store.clear();
             return Err(expired());
         }
-        let pause = Duration::from_secs(interval);
+        let pause = Duration::from_secs(step.pause);
         if Instant::now() + pause > deadline {
             break;
         }
         std::thread::sleep(pause);
     }
 
-    if !server_answered && let Some(detail) = transport_error {
-        return Err(Failure::new(
-            ErrorKind::Network,
-            format!("Could not reach Autter's API to check the approval: {detail}"),
-            Next::tell(next::TELL_NETWORK).and_run(flow.run_wait(&api)),
-        ));
+    // The server never said anything about the request in this run: say why,
+    // and that the same command is the one to run again. The record is kept.
+    if !server_answered && let Some(why) = unanswered {
+        let run = flow.run_wait(&api);
+        return Err(match why {
+            Unanswered::Unreachable(detail) => Failure::new(
+                ErrorKind::Network,
+                format!("Could not reach Autter's API to check the approval: {detail}"),
+                Next::tell(next::TELL_NETWORK).and_run(run),
+            ),
+            Unanswered::Status(429) => Failure::new(
+                ErrorKind::RateLimited,
+                "Autter's API is limiting requests from this network, so the approval could not be checked. The sign-in request is still open.",
+                Next::tell(next::TELL_WAIT_RATE_LIMITED).and_run(run),
+            ),
+            // The body is not echoed: it is whatever answered in the API's place.
+            Unanswered::Status(status) => Failure::new(
+                ErrorKind::Network,
+                format!(
+                    "Autter's API could not check the approval (HTTP {status}). The sign-in request is still open."
+                ),
+                Next::tell(next::TELL_API_UNAVAILABLE).and_run(run),
+            ),
+        });
     }
     let run = flow.run_wait(&api);
     Ok(Answer {
@@ -992,6 +1142,68 @@ pub(crate) fn wait(
         approval: Some(Approval::of(&record)),
         next: Next::tell(next::TELL_STILL_WAITING).and_run(run),
     })
+}
+
+/// Why a poll brought no answer about the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unanswered {
+    /// No HTTP response at all.
+    Unreachable(String),
+    /// A 5xx or a 429.
+    Status(u16),
+}
+
+/// What one poll's answer means for the loop in [`wait`].
+#[derive(Debug, PartialEq, Eq)]
+struct PollStep {
+    /// The answer said nothing about the request (a 5xx or a 429, whatever
+    /// its body): go on polling.
+    keep_polling: bool,
+    unanswered: Option<Unanswered>,
+    /// Seconds between polls from now on.
+    interval: u64,
+    /// Seconds before the next poll.
+    pause: u64,
+}
+
+/// The HTTP timeout of one poll with `remaining` seconds of `--timeout` left.
+fn poll_timeout_secs(remaining: u64) -> u64 {
+    remaining.clamp(MIN_POLL_SECS, MAX_POLL_SECS)
+}
+
+/// How the loop goes on after `reply`. `first` is the first poll of this run.
+fn poll_step(reply: &DevicePollReply, interval: u64, first: bool) -> PollStep {
+    let slow_down = matches!(reply.poll, DevicePoll::SlowDown);
+    if !reply.is_transient() {
+        // An earlier `wait` may have polled a moment ago; only a repeat in
+        // this run means the interval is too short.
+        let interval = if slow_down && !first {
+            (interval + 5).min(MAX_POLL_INTERVAL_SECS)
+        } else {
+            interval
+        };
+        return PollStep {
+            keep_polling: false,
+            unanswered: None,
+            interval,
+            pause: interval,
+        };
+    }
+    let status = reply.status.unwrap_or_default();
+    // Too many requests, said either way: poll less often from now on.
+    let interval = if status == 429 || slow_down {
+        (interval + 5).min(MAX_POLL_INTERVAL_SECS)
+    } else {
+        interval
+    };
+    PollStep {
+        keep_polling: true,
+        unanswered: Some(Unanswered::Status(status)),
+        interval,
+        // `Retry-After` moves the next poll only; one longer than the time
+        // left ends this run, and the next `setup wait` picks the request up.
+        pause: interval.max(reply.retry_after_secs.unwrap_or(0)),
+    }
 }
 
 /// The `signed_in` answer when this machine holds credentials the server
@@ -1233,6 +1445,7 @@ mod tests {
             interval: 5,
             api_base: "https://api.autter.dev".into(),
             purpose: PURPOSE_AGENT_SETUP.into(),
+            switch_workspace: false,
         };
         let answer = approval_answer(
             "setup begin",
@@ -1269,6 +1482,213 @@ mod tests {
         assert_eq!(Flow::Login.run_wait(&api(false)), next::RUN_LOGIN);
         assert!(next::RUN_WAIT_CUSTOM_API.ends_with(ALLOW_CUSTOM_API));
         assert!(next::TELL_NON_DEFAULT_API.contains(ALLOW_CUSTOM_API));
+    }
+
+    #[test]
+    fn against_a_custom_api_every_next_command_carries_the_flag() {
+        let api = |default| Api {
+            base: "https://api.autter.dev".into(),
+            default,
+        };
+        let commands = [
+            next::RUN_BEGIN,
+            next::RUN_WAIT,
+            next::RUN_APPLY,
+            next::RUN_LOGIN,
+            next::RUN_STATUS,
+            next::RUN_STATUS_WAIT_GITHUB,
+            next::RUN_STATUS_WAIT_REPOSITORIES,
+            next::RUN_STATUS_WAIT_RUNTIME,
+            next::RUN_STATUS_WAIT_SLACK,
+            next::RUN_STATUS_WAIT_ISSUES,
+            next::RUN_SWITCH_WORKSPACE,
+            next::RUN_ORG_LIST,
+            next::RUN_CONNECT_LIST,
+        ];
+        for command in commands {
+            // The default API: exactly the command, as before.
+            assert_eq!(Next::run(command).for_api(&api(true)).run, Some(command));
+            let custom = Next::run(command).for_api(&api(false)).run.unwrap();
+            assert_eq!(custom, format!("{command} {ALLOW_CUSTOM_API}"));
+            // Once is enough.
+            assert_eq!(next::with_custom_api(custom), custom);
+            assert_eq!(Next::run(custom).for_api(&api(false)).run, Some(custom));
+        }
+        assert_eq!(
+            next::with_custom_api(next::RUN_WAIT),
+            next::RUN_WAIT_CUSTOM_API
+        );
+        // Nothing but `run` changes, and an answer without one stays empty.
+        let told = Next::tell(next::TELL_APPROVE).for_api(&api(false));
+        assert_eq!(told, Next::tell(next::TELL_APPROVE));
+    }
+
+    #[test]
+    fn the_flag_is_taken_out_of_the_arguments() {
+        assert_eq!(
+            take_allow_custom_api(&args(&["list", "--allow-custom-api", "--json"])),
+            (args(&["list", "--json"]), true)
+        );
+        assert_eq!(
+            take_allow_custom_api(&args(&["list", "--json"])),
+            (args(&["list", "--json"]), false)
+        );
+    }
+
+    #[test]
+    fn the_default_addresses_are_default_however_they_are_written() {
+        let api = crate::config::DEFAULT_API_BASE_URL;
+        assert!(is_default_api(api, None));
+        assert!(is_default_api(&format!("{api}/"), Some("")));
+        assert!(is_default_api(api, Some("   ")));
+        // AUTTER_WEB_URL set to the web app it would use anyway.
+        assert!(is_default_api(api, Some("https://app.autter.dev")));
+        assert!(is_default_api(api, Some(" https://app.autter.dev/ ")));
+        assert!(is_default_api(api, Some("HTTPS://APP.AUTTER.DEV")));
+        // Anything else is an override.
+        for web in [
+            "https://app.autter.dev.evil.example",
+            "http://app.autter.dev",
+            "https://app.autter.dev:8443",
+            "https://app.autter.dev/x",
+            "http://localhost:5173",
+        ] {
+            assert!(!is_default_api(api, Some(web)), "{web}");
+        }
+        assert!(!is_default_api("https://api.example.com", None));
+        assert!(!is_default_api(
+            "https://api.example.com",
+            Some("https://app.autter.dev")
+        ));
+    }
+
+    #[test]
+    fn a_poll_always_gets_long_enough_for_a_slow_answer() {
+        assert_eq!(MIN_POLL_SECS, 15);
+        assert_eq!(poll_timeout_secs(0), 15);
+        assert_eq!(poll_timeout_secs(3), 15);
+        assert_eq!(poll_timeout_secs(20), 20);
+        assert_eq!(poll_timeout_secs(600), 30);
+    }
+
+    fn reply(poll: DevicePoll, status: u16, retry_after_secs: Option<u64>) -> DevicePollReply {
+        DevicePollReply {
+            poll,
+            status: Some(status),
+            retry_after_secs,
+        }
+    }
+
+    #[test]
+    fn a_server_error_or_a_rate_limit_keeps_the_poll_going() {
+        // 500 {"error":"server_error"}: not an answer about the request.
+        let step = poll_step(&reply(DevicePoll::Failed("x".into()), 500, None), 5, true);
+        assert_eq!(
+            step,
+            PollStep {
+                keep_polling: true,
+                unanswered: Some(Unanswered::Status(500)),
+                interval: 5,
+                pause: 5,
+            }
+        );
+        // An HTML 502 from a proxy, and even "the code is gone" on a 503.
+        for poll in [
+            DevicePoll::Transport("x".into()),
+            DevicePoll::Gone("x".into()),
+        ] {
+            let step = poll_step(&reply(poll, 503, None), 5, false);
+            assert!(step.keep_polling);
+            assert_eq!(step.unanswered, Some(Unanswered::Status(503)));
+        }
+        // 429: poll less often, and not before Retry-After.
+        let step = poll_step(
+            &reply(DevicePoll::Failed("x".into()), 429, Some(20)),
+            5,
+            true,
+        );
+        assert_eq!(
+            step,
+            PollStep {
+                keep_polling: true,
+                unanswered: Some(Unanswered::Status(429)),
+                interval: 10,
+                pause: 20,
+            }
+        );
+        // A short Retry-After never shortens the interval.
+        let step = poll_step(&reply(DevicePoll::SlowDown, 429, Some(1)), 5, false);
+        assert_eq!((step.interval, step.pause), (10, 10));
+        // And the interval stops growing.
+        let step = poll_step(&reply(DevicePoll::SlowDown, 429, None), 58, false);
+        assert_eq!(step.interval, MAX_POLL_INTERVAL_SECS);
+    }
+
+    #[test]
+    fn a_real_answer_about_the_request_is_handled_by_what_it_says() {
+        for (poll, status) in [
+            (DevicePoll::Pending, 400),
+            (DevicePoll::Denied, 400),
+            (DevicePoll::Expired, 400),
+            (DevicePoll::Gone("x".into()), 400),
+            (DevicePoll::Failed("x".into()), 400),
+            (DevicePoll::Failed("x".into()), 404),
+            (DevicePoll::Failed("x".into()), 200),
+        ] {
+            let step = poll_step(&reply(poll, status, Some(120)), 5, false);
+            assert_eq!(
+                step,
+                PollStep {
+                    keep_polling: false,
+                    unanswered: None,
+                    interval: 5,
+                    pause: 5,
+                },
+                "{status}"
+            );
+        }
+        // slow_down: only a repeat in this run lengthens the interval.
+        let step = poll_step(&reply(DevicePoll::SlowDown, 400, None), 5, true);
+        assert_eq!((step.keep_polling, step.interval), (false, 5));
+        let step = poll_step(&reply(DevicePoll::SlowDown, 400, None), 5, false);
+        assert_eq!((step.keep_polling, step.interval), (false, 10));
+        // The server was not reached: no status, handled by `wait` itself.
+        let unreachable = DevicePollReply {
+            poll: DevicePoll::Transport("x".into()),
+            status: None,
+            retry_after_secs: None,
+        };
+        assert!(!poll_step(&unreachable, 5, false).keep_polling);
+    }
+
+    #[test]
+    fn a_request_is_forgotten_once_signed_in_unless_it_switches_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PendingLoginStore::at(dir.path().join("internal").join("pending-login.json"));
+        let record = |switch_workspace: bool, expires_at: i64| PendingLogin {
+            device_code: "device-secret".into(),
+            user_code: "WXYZ-2345".into(),
+            verification_uri_complete: "https://app.autter.dev/cli/authorize?code=WXYZ-2345".into(),
+            expires_at,
+            interval: 5,
+            api_base: "https://api.autter.dev".into(),
+            purpose: PURPOSE_AGENT_SETUP.into(),
+            switch_workspace,
+        };
+        // Nothing stored: nothing to do.
+        forget_finished_request(&store, 1_000);
+        assert_eq!(store.load().unwrap(), None);
+        // A plain request, however fresh.
+        store.save(&record(false, 2_000)).unwrap();
+        forget_finished_request(&store, 1_000);
+        assert_eq!(store.load().unwrap(), None);
+        // A workspace switch is waited for while signed in.
+        store.save(&record(true, 2_000)).unwrap();
+        forget_finished_request(&store, 1_000);
+        assert_eq!(store.load().unwrap(), Some(record(true, 2_000)));
+        // Until it expires.
+        forget_finished_request(&store, 2_000);
+        assert_eq!(store.load().unwrap(), None);
     }
 
     #[test]

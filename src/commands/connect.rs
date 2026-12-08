@@ -12,6 +12,7 @@ use crate::commands::arg_parser;
 use crate::commands::output::{self, ErrorKind};
 use crate::commands::setup::{
     Api, Failure, Flow, Next, SignedIn, Workspace, finish, live_access_token, next,
+    require_default_api, take_allow_custom_api,
 };
 use crate::commands::setup_status::{
     CONNECTION_IDS, Connection, RemoteStatus, fetch_remote, wait_command,
@@ -102,7 +103,7 @@ fn render_list(connections: &[Connection]) -> String {
     out
 }
 
-fn run_list(args: &[String]) {
+fn run_list(args: &[String], allow_custom_api: bool) {
     for arg in args {
         if arg != "--json" {
             finish::<()>(
@@ -113,6 +114,8 @@ fn run_list(args: &[String]) {
             );
         }
     }
+    // The stored sign-in is sent to the API this machine is set to.
+    finish(LIST, require_default_api(allow_custom_api));
     let (api, workspace, remote) = finish(LIST, load());
     if arg_parser::json() {
         output::print_json(&ListDocument {
@@ -161,8 +164,9 @@ fn parse_connect(args: &[String]) -> Result<(String, bool), Failure> {
     id.map(|id| (id, no_browser)).ok_or_else(usage)
 }
 
-fn run_connect(args: &[String]) {
+fn run_connect(args: &[String], allow_custom_api: bool) {
     let (id, no_browser) = finish(CONNECT, parse_connect(args));
+    finish(CONNECT, require_default_api(allow_custom_api));
     let (api, workspace, remote) = finish(CONNECT, load());
     let Some(connection) = remote.connection(&id).cloned() else {
         finish::<()>(
@@ -197,12 +201,12 @@ fn run_connect(args: &[String]) {
         output::print_json(&ConnectDocument {
             command: CONNECT,
             state,
-            api,
             workspace,
             connection,
             action_url,
             opened,
-            next,
+            next: next.for_api(&api),
+            api,
         });
         return;
     }
@@ -232,6 +236,8 @@ pub fn handle(args: &[String]) {
         return;
     }
     arg_parser::merge_json_flag_from(args);
+    let (args, allow_custom_api) = take_allow_custom_api(args);
+    let args = &args;
     match args.iter().position(|arg| arg == "list") {
         // `list` only as the first word: it is not a connection.
         Some(index) if args[..index].iter().all(|arg| arg.starts_with('-')) => {
@@ -241,9 +247,9 @@ pub fn handle(args: &[String]) {
                 .filter(|(i, _)| *i != index)
                 .map(|(_, arg)| arg.clone())
                 .collect();
-            run_list(&rest);
+            run_list(&rest, allow_custom_api);
         }
-        _ => run_connect(args),
+        _ => run_connect(args, allow_custom_api),
     }
 }
 

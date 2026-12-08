@@ -5,8 +5,9 @@
 //! stdout or stderr. Every command runs with stdin closed.
 //!
 //! The mock API is not the default one, so every run that is meant to reach
-//! it passes `--allow-custom-api`; without the flag `setup begin` and `setup
-//! wait` refuse before any request.
+//! it passes `--allow-custom-api`; without the flag every command an agent
+//! drives refuses before any request, and with it every `next.run` carries
+//! the flag on.
 
 use crate::json_contract::{Run, assert_valid, parse_document, run_output, shape_text};
 use crate::repos::test_repo::TestRepo;
@@ -26,6 +27,8 @@ const USER_CODE: &str = "WXYZ-2345";
 const APPROVAL_URL: &str = "https://app.autter.dev/cli/authorize?code=WXYZ-2345";
 pub(crate) const REFRESH_TOKEN: &str = "refresh-token-that-must-stay-secret";
 const FAR_FUTURE: i64 = 4_102_444_800; // 2100-01-01
+/// `next.run` after an answer about the mock API: the flag is carried on.
+const RUN_BEGIN_CUSTOM: &str = "autter setup begin --json --allow-custom-api";
 
 fn orgs(count: usize) -> Value {
     let all = [
@@ -142,18 +145,44 @@ pub(crate) fn autter(repo: &TestRepo, server: &mockito::Server, args: &[&str]) -
 }
 
 pub(crate) fn autter_at(repo: &TestRepo, api: &str, args: &[&str]) -> Run {
-    let output = repo
-        .autter_command(args)
+    autter_with_env(repo, api, args, &[])
+}
+
+/// [`autter_at`] with more environment variables, as a project's `.env` or
+/// direnv would set them in the shell an agent runs in.
+pub(crate) fn autter_with_env(
+    repo: &TestRepo,
+    api: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Run {
+    let output = command_with_env(repo, api, args, envs)
+        .output()
+        .expect("autter should run");
+    checked(run_output(output), args)
+}
+
+/// The command [`autter_with_env`] runs, not yet started.
+fn command_with_env(
+    repo: &TestRepo,
+    api: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> std::process::Command {
+    let mut command = repo.autter_command(args);
+    command
+        .envs(envs.iter().copied())
         .env("AUTTER_API_BASE_URL", api)
         .env_remove("AUTTER_WEB_URL")
         // Nothing may point an agent's configuration outside the test home.
         .env_remove("COPILOT_HOME")
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("FLATPAK_XDG_CONFIG_HOME")
-        .stdin(Stdio::null())
-        .output()
-        .expect("autter should run");
-    let run = run_output(output);
+        .stdin(Stdio::null());
+    command
+}
+
+fn checked(run: Run, args: &[&str]) -> Run {
     // Whatever happened, the secrets stayed off both streams.
     for secret in [DEVICE_CODE, REFRESH_TOKEN, access_token(1).as_str()] {
         assert!(
@@ -516,7 +545,10 @@ fn wait_answers_pending_until_the_request_is_approved_then_signs_in() {
     assert_eq!(done["workspace"]["url"], "https://app.autter.dev/acme");
     assert_eq!(done["workspaces_total"], 1);
     assert_eq!(done["workspaces"][0]["slug"], "acme");
-    assert_eq!(done["next"]["run"], "autter setup apply --json --yes");
+    assert_eq!(
+        done["next"]["run"],
+        "autter setup apply --json --yes --allow-custom-api"
+    );
     let ask = done["next"]["ask_user"].as_str().unwrap();
     assert!(ask.contains("`agents`"), "{ask}");
     assert!(ask.contains("connected mode"), "{ask}");
@@ -562,7 +594,7 @@ fn wait_answers_pending_until_the_request_is_approved_then_signs_in() {
     // And there is nothing left to wait for.
     let nothing = wait(&repo, &server, "0");
     assert_eq!(nothing["error"]["code"], "no_pending_request");
-    assert_eq!(nothing["next"]["run"], "autter setup begin --json");
+    assert_eq!(nothing["next"]["run"], RUN_BEGIN_CUSTOM);
 }
 
 #[test]
@@ -604,7 +636,7 @@ fn an_expired_request_is_an_error_that_points_back_to_begin() {
     assert_eq!(run.code, 1, "{}", run.stderr);
     let expired = document(&run, "setup_wait", "setup wait expired");
     assert_eq!(expired["error"]["code"], "approval_expired");
-    assert_eq!(expired["next"]["run"], "autter setup begin --json");
+    assert_eq!(expired["next"]["run"], RUN_BEGIN_CUSTOM);
     assert!(pending_record(&repo).is_none());
     expired_token.remove();
 
@@ -659,6 +691,285 @@ fn switch_workspace_starts_a_new_request_while_signed_in() {
     one.assert();
     // The existing sign-in is untouched until the new one is approved.
     assert_eq!(begin(&repo, &server, &[])["state"], "signed_in");
+    // And the switch is still there to wait for: this is the one request
+    // that is open while the machine is signed in.
+    let record = pending_record(&repo).expect("the switch request is kept");
+    assert_eq!(record["switch_workspace"], true);
+    token_error_mock(&mut server, "authorization_pending");
+    assert_eq!(wait(&repo, &server, "0")["state"], "approval_pending");
+}
+
+#[test]
+fn a_request_left_on_disk_is_forgotten_once_the_machine_is_signed_in() {
+    let mut server = mockito::Server::new();
+    device_code_mock(&mut server, APPROVAL_URL, 2);
+    let login = &["login", "--json", "--no-browser", "--allow-custom-api"][..];
+
+    // `setup begin` made a request; the person then signed in another way
+    // (`autter login` at a terminal, a token). The device code, a secret for
+    // as long as the server accepts it, is not left lying about.
+    for (starts, finds) in [
+        (
+            &["setup", "begin", "--json", "--allow-custom-api"][..],
+            login,
+        ),
+        (
+            login,
+            &["setup", "begin", "--json", "--allow-custom-api"][..],
+        ),
+    ] {
+        let repo = TestRepo::new();
+        let def = |args: &[&str]| {
+            if args[0] == "login" {
+                "login"
+            } else {
+                "setup_begin"
+            }
+        };
+        let started = document(&autter(&repo, &server, starts), def(starts), "start");
+        assert_eq!(started["state"], "approval_required");
+        assert_eq!(pending_record(&repo).unwrap()["switch_workspace"], false);
+        sign_in(&repo);
+        let found = document(&autter(&repo, &server, finds), def(finds), "find");
+        assert_eq!(found["state"], "signed_in", "{finds:?}");
+        assert!(pending_record(&repo).is_none(), "{finds:?}");
+    }
+}
+
+#[test]
+fn wait_keeps_the_request_through_a_server_error_or_a_rate_limit() {
+    let repo = TestRepo::new();
+    let mut server = mockito::Server::new();
+    let device = device_code_mock(&mut server, APPROVAL_URL, 1);
+    begin(&repo, &server, &[]);
+    let wait_args = &[
+        "setup",
+        "wait",
+        "--json",
+        "--allow-custom-api",
+        "--timeout",
+        "2",
+    ];
+
+    // The server (or what stands in front of it) answers, but not about the
+    // request. Whatever the body says, the request is still open.
+    for (status, body, retry_after, code, exit, polls_again) in [
+        (500, r#"{"error":"server_error"}"#, None, "network", 1, true),
+        (
+            502,
+            "<html>Bad Gateway: upstream-detail-not-to-echo</html>",
+            None,
+            "network",
+            1,
+            true,
+        ),
+        (
+            503,
+            r#"{"error":"invalid_grant"}"#,
+            None,
+            "network",
+            1,
+            true,
+        ),
+        (
+            429,
+            r#"{"error":"rate_limited"}"#,
+            Some("120"),
+            "rate_limited",
+            1,
+            false,
+        ),
+        (429, "Too Many Requests", None, "rate_limited", 1, false),
+    ] {
+        let mut outage = server
+            .mock("POST", "/worker/oauth/token")
+            .with_status(status)
+            .with_body(body);
+        if let Some(seconds) = retry_after {
+            outage = outage.with_header("Retry-After", seconds);
+        }
+        // An outage is polled through at the server's interval (1 s here);
+        // a rate limit is not hammered: one poll, then the turn goes back.
+        let outage = if polls_again {
+            outage.expect_at_least(2).create()
+        } else {
+            outage.expect(1).create()
+        };
+        let started = Instant::now();
+        let run = autter(&repo, &server, wait_args);
+        assert!(started.elapsed() < Duration::from_secs(40), "{status}");
+        assert_eq!(run.code, exit, "{status}: {}", run.stderr);
+        let answer = document(&run, "setup_wait", "setup wait during an outage");
+        assert_eq!(answer["error"]["code"], code, "{status} {body}");
+        assert_eq!(
+            answer["next"]["run"], "autter setup wait --json --timeout 90 --allow-custom-api",
+            "{status}: the same wait is the next step"
+        );
+        let tell = answer["next"]["tell_user"].as_str().unwrap();
+        assert!(tell.contains("still open"), "{status}: {tell}");
+        // Nothing the server sent is repeated, and no advice to paste a token.
+        for leak in ["upstream-detail", "Bad Gateway", "--token", "server_error"] {
+            assert!(!run.stdout.contains(leak), "{status}: {}", run.stdout);
+        }
+        assert!(
+            pending_record(&repo).is_some(),
+            "{status}: the request is kept"
+        );
+        outage.assert();
+        outage.remove();
+    }
+
+    // One bad answer among good ones is not an error at all.
+    let hiccup = server
+        .mock("POST", "/worker/oauth/token")
+        .with_status(500)
+        .with_body(r#"{"error":"server_error"}"#)
+        .expect(1)
+        .create();
+    let pending = token_error_mock(&mut server, "authorization_pending");
+    let answer = document(
+        &autter(&repo, &server, wait_args),
+        "setup_wait",
+        "setup wait through a hiccup",
+    );
+    assert_eq!(answer["state"], "approval_pending", "{answer}");
+    hiccup.assert();
+    hiccup.remove();
+    pending.remove();
+
+    // The outage over, the approval the person already gave is picked up:
+    // one request from start to finish, and no second approval.
+    token_approved_mock(&mut server);
+    assert_eq!(wait(&repo, &server, "5")["state"], "signed_in");
+    assert!(pending_record(&repo).is_none());
+    device.assert();
+}
+
+#[test]
+fn a_poll_the_server_refuses_outright_drops_the_request_and_asks_first() {
+    let repo = TestRepo::new();
+    let mut server = mockito::Server::new();
+    device_code_mock(&mut server, APPROVAL_URL, 1);
+    begin(&repo, &server, &[]);
+    let refused = server
+        .mock("POST", "/worker/oauth/token")
+        .with_status(400)
+        .with_body(r#"{"error":"invalid_client","error_description":"detail-not-to-echo"}"#)
+        .expect(1)
+        .create();
+
+    let run = autter(
+        &repo,
+        &server,
+        &[
+            "setup",
+            "wait",
+            "--json",
+            "--allow-custom-api",
+            "--timeout",
+            "5",
+        ],
+    );
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let answer = document(&run, "setup_wait", "setup wait refused poll");
+    assert_eq!(answer["error"]["code"], "runtime_error");
+    // Not an empty `next`: what happened, and a question before a new request.
+    assert!(answer["next"]["tell_user"].is_string(), "{answer}");
+    assert!(answer["next"]["ask_user"].is_string(), "{answer}");
+    assert!(answer["next"].get("run").is_none(), "{answer}");
+    assert!(!run.stdout.contains("detail-not-to-echo"), "{}", run.stdout);
+    refused.assert();
+    // The device code is not kept for a request that cannot be finished.
+    assert!(pending_record(&repo).is_none());
+    assert!(!internal(&repo, "credentials").exists());
+}
+
+#[test]
+fn an_approval_the_server_answers_slowly_at_the_deadline_is_still_read() {
+    let repo = TestRepo::new();
+    let mut server = mockito::Server::new();
+    let device = device_code_mock(&mut server, APPROVAL_URL, 1);
+    begin(&repo, &server, &[]);
+    // The approval takes seven seconds to arrive: longer than the five a
+    // poll used to get with no time left, shorter than the fifteen it gets.
+    let approved = json!({
+        "access_token": access_token(1),
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "refresh_token": REFRESH_TOKEN,
+        "refresh_expires_in": 7_776_000,
+    })
+    .to_string();
+    let slow = server
+        .mock("POST", "/worker/oauth/token")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_chunked_body(move |writer| {
+            std::thread::sleep(Duration::from_secs(7));
+            writer.write_all(approved.as_bytes())
+        })
+        .expect(1)
+        .create();
+
+    let started = Instant::now();
+    let answer = wait(&repo, &server, "0");
+    let elapsed = started.elapsed();
+    assert_eq!(answer["state"], "signed_in", "{answer}");
+    // `--timeout 0` was overrun, by less than the fifteen seconds allowed.
+    assert!(elapsed >= Duration::from_secs(6), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(15 + 10), "{elapsed:?}");
+    slow.assert();
+    device.assert();
+    assert!(pending_record(&repo).is_none());
+    assert!(internal(&repo, "credentials").exists());
+}
+
+#[test]
+fn two_begins_at_once_make_one_request_and_show_the_same_link() {
+    let repo = TestRepo::new();
+    let mut server = mockito::Server::new();
+    // The server takes a moment, so the two commands overlap for certain.
+    let body = device_code_body(APPROVAL_URL);
+    let device = server
+        .mock("POST", "/worker/oauth/device/code")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_chunked_body(move |writer| {
+            std::thread::sleep(Duration::from_millis(2500));
+            writer.write_all(body.as_bytes())
+        })
+        .expect(1)
+        .create();
+
+    let args = &["setup", "begin", "--json", "--allow-custom-api"];
+    let url = server.url();
+    let children: Vec<std::process::Child> = (0..2)
+        .map(|_| {
+            command_with_env(&repo, &url, args, &[])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("autter should start")
+        })
+        .collect();
+    let answers: Vec<Value> = children
+        .into_iter()
+        .map(|child| {
+            let run = checked(run_output(child.wait_with_output().unwrap()), args);
+            document(&run, "setup_begin", "one of two begins")
+        })
+        .collect();
+
+    for answer in &answers {
+        assert_eq!(answer["state"], "approval_required", "{answer}");
+        assert_eq!(answer["approval"]["url"], APPROVAL_URL);
+    }
+    assert_eq!(answers[0]["approval"], answers[1]["approval"]);
+    // One request was made, its record is the one both printed, and the
+    // lock is gone.
+    device.assert();
+    assert_eq!(pending_record(&repo).unwrap()["device_code"], DEVICE_CODE);
+    assert!(!internal(&repo, "pending-login.lock").exists());
 }
 
 #[test]
@@ -794,7 +1105,7 @@ fn nothing_blocks_with_stdin_closed_or_past_its_timeout() {
     );
     let unreachable = document(&run, "setup_begin", "setup begin unreachable");
     assert_eq!(unreachable["error"]["code"], "network");
-    assert_eq!(unreachable["next"]["run"], "autter setup begin --json");
+    assert_eq!(unreachable["next"]["run"], RUN_BEGIN_CUSTOM);
 }
 
 #[test]
@@ -827,13 +1138,31 @@ fn login_json_signs_in_in_two_calls_without_a_browser() {
     let repo = TestRepo::new();
     let mut server = mockito::Server::new();
     let device = device_code_mock(&mut server, APPROVAL_URL, 1);
-    let login = &["login", "--json", "--no-browser", "--timeout", "30"];
 
+    // Like every command made for agents, it stops at a non-default API.
+    let run = autter(&repo, &server, &["login", "--json", "--no-browser"]);
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let refused = document(&run, "login", "login --json refused");
+    assert_eq!(refused["error"]["code"], "non_default_api");
+    assert!(refused["next"].get("run").is_none(), "{refused}");
+    assert!(pending_record(&repo).is_none());
+
+    let login = &[
+        "login",
+        "--json",
+        "--no-browser",
+        "--timeout",
+        "30",
+        "--allow-custom-api",
+    ];
     let first = document(&autter(&repo, &server, login), "login", "login phase 1");
     assert_eq!(first["command"], "login");
     assert_eq!(first["state"], "approval_required");
     assert_eq!(first["approval"]["url"], APPROVAL_URL);
-    assert_eq!(first["next"]["run"], "autter login --json");
+    assert_eq!(
+        first["next"]["run"],
+        "autter login --json --allow-custom-api"
+    );
     assert_eq!(pending_record(&repo).unwrap()["purpose"], "login");
 
     token_approved_mock(&mut server);

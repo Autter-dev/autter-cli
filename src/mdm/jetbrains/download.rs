@@ -135,15 +135,10 @@ pub fn install_plugin_via_cli(binary_path: &Path, plugin_id: &str) -> Result<boo
 
     tracing::debug!("JetBrains: Trying CLI installation with {:?}", binary_path);
 
-    #[cfg(windows)]
-    let result = Command::new(binary_path)
-        .args(["installPlugins", plugin_id])
-        .output();
-
-    #[cfg(not(windows))]
-    let result = Command::new(binary_path)
-        .args(["installPlugins", plugin_id])
-        .output();
+    // Bounded when a coding agent drives the install (`autter setup apply`).
+    let result = crate::process_timeout::output_bounded(
+        Command::new(binary_path).args(["installPlugins", plugin_id]),
+    );
 
     match result {
         Ok(output) => {

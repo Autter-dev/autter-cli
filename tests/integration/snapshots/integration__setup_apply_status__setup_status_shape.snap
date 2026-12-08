@@ -64,6 +64,7 @@ expression: shape_text(&answer)
   "pending": [
     {
       "id": "string",
+      "source": "string",
       "what": "string",
       "who": "string"
     }

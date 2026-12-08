@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "autter": {
+      "serverUrl": "https://api.autter.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer atr_pat_fixture_never_printed"
+      }
+    }
+  }
+}

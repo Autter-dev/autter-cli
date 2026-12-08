@@ -14,7 +14,8 @@ use crate::auth::{CredentialStore, OAuthClient};
 use crate::commands::arg_parser;
 use crate::commands::output::{self, ErrorKind};
 use crate::commands::setup::{
-    Account, Api, Failure, Flow, Next, SignedIn, Workspace, finish, live_access_token, next,
+    ALLOW_CUSTOM_API, Account, Api, Failure, Flow, Next, SignedIn, Workspace, finish,
+    live_access_token, next, require_default_api, take_allow_custom_api,
 };
 use serde::Serialize;
 
@@ -65,10 +66,12 @@ fn describe(
     let signed_in = SignedIn::from_identity(&identity, &crate::commands::login::web_app_url());
     let current = identity.active_org().and_then(|org| org.org_id.clone());
     let text = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
+    let api = Api::current();
+    let next = next.for_api(&api);
     OrgDocument {
         command,
         state,
-        api: Api::current(),
+        api,
         account: signed_in.account,
         workspace: signed_in.workspace,
         workspaces_total: identity.orgs.len(),
@@ -92,9 +95,15 @@ fn render(document: &OrgDocument) -> String {
     match document.state {
         "switched" => out.push_str("Switched workspace.\n"),
         "current" => out.push_str("Already using that workspace.\n"),
-        "switch_requires_approval" => out.push_str(
-            "Changing workspace needs a new approval in the browser. Nothing was changed.\nRun: autter setup begin --switch-workspace\n",
-        ),
+        "switch_requires_approval" => {
+            out.push_str(
+                "Changing workspace needs a new approval in the browser. Nothing was changed.\nRun: autter setup begin --switch-workspace",
+            );
+            if !document.api.default {
+                out.push_str(&format!(" {ALLOW_CUSTOM_API}"));
+            }
+            out.push('\n');
+        }
         _ => {}
     }
     for workspace in &document.workspaces {
@@ -120,7 +129,7 @@ fn print(document: &OrgDocument) {
     }
 }
 
-fn run_list(args: &[String]) {
+fn run_list(args: &[String], allow_custom_api: bool) {
     for arg in args {
         if arg != "--json" {
             finish::<()>(
@@ -131,6 +140,8 @@ fn run_list(args: &[String]) {
             );
         }
     }
+    // Reading the sign-in may renew it, which sends it to the API.
+    finish(LIST, require_default_api(allow_custom_api));
     let Some(token) = finish(LIST, live_access_token(Flow::Setup)) else {
         finish::<()>(LIST, Err(not_signed_in()));
         return;
@@ -164,8 +175,9 @@ fn parse_slug(args: &[String]) -> Result<String, Failure> {
     })
 }
 
-fn run_use(args: &[String]) {
+fn run_use(args: &[String], allow_custom_api: bool) {
     let slug = finish(USE, parse_slug(args));
+    finish(USE, require_default_api(allow_custom_api));
     let Some(token) = finish(USE, live_access_token(Flow::Setup)) else {
         finish::<()>(USE, Err(not_signed_in()));
         return;
@@ -242,6 +254,8 @@ pub fn handle(args: &[String]) {
         return;
     }
     arg_parser::merge_json_flag_from(args);
+    let (args, allow_custom_api) = take_allow_custom_api(args);
+    let args = &args;
     let position = args.iter().position(|arg| !arg.starts_with('-'));
     let rest = |skip: usize| -> Vec<String> {
         args.iter()
@@ -251,8 +265,8 @@ pub fn handle(args: &[String]) {
             .collect()
     };
     match position.map(|index| (index, args[index].as_str())) {
-        Some((index, "list")) => run_list(&rest(index)),
-        Some((index, "use")) => run_use(&rest(index)),
+        Some((index, "list")) => run_list(&rest(index), allow_custom_api),
+        Some((index, "use")) => run_use(&rest(index), allow_custom_api),
         _ => {
             eprintln!("error: `autter org` takes a subcommand: list, or use <slug>");
             arg_parser::print_command_help("org");

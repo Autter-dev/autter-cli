@@ -234,19 +234,21 @@ fn find_running_pids(process_names: &[&str]) -> Vec<(u32, String)> {
     let output = {
         #[cfg(unix)]
         {
-            Command::new("ps")
-                .args(["axo", "pid,comm"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
+            crate::process_timeout::output_bounded(
+                Command::new("ps")
+                    .args(["axo", "pid,comm"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null()),
+            )
         }
         #[cfg(windows)]
         {
-            Command::new("tasklist")
-                .args(["/FO", "CSV", "/NH"])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output()
+            crate::process_timeout::output_bounded(
+                Command::new("tasklist")
+                    .args(["/FO", "CSV", "/NH"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null()),
+            )
         }
     };
 
@@ -300,11 +302,12 @@ fn find_running_pids(process_names: &[&str]) -> Vec<(u32, String)> {
 }
 
 fn set_global_git_config_value(git_cmd: &str, key: &str, value: &str) -> Result<(), AutterError> {
-    let status = Command::new(git_cmd)
-        .args(["config", "--global", key, value])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = crate::process_timeout::status_bounded(
+        Command::new(git_cmd)
+            .args(["config", "--global", key, value])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
     if status.success() {
         Ok(())
     } else {
@@ -331,11 +334,12 @@ fn ensure_global_git_config_dirs() -> Result<(), AutterError> {
 }
 
 fn remove_global_git_config_section(git_cmd: &str, section: &str) -> Result<(), AutterError> {
-    let status = Command::new(git_cmd)
-        .args(["config", "--global", "--remove-section", section])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = crate::process_timeout::status_bounded(
+        Command::new(git_cmd)
+            .args(["config", "--global", "--remove-section", section])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
     // Exit code 128 means the section doesn't exist, which is fine.
     if status.success() || status.code() == Some(128) {
         Ok(())
@@ -397,21 +401,22 @@ fn configure_daemon_trace2(dry_run: bool) -> Result<bool, AutterError> {
 
 /// Every value of a global git config key (empty when unset or unreadable).
 fn global_git_config_values(git_cmd: &str, key: &str) -> Vec<String> {
-    Command::new(git_cmd)
-        .args(["config", "--global", "--get-all", key])
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::process_timeout::output_bounded(
+        Command::new(git_cmd)
+            .args(["config", "--global", "--get-all", key])
+            .stderr(Stdio::null()),
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(ToOwned::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Set a global key to exactly one value, replacing any duplicates.
@@ -420,11 +425,12 @@ fn replace_global_git_config_value(
     key: &str,
     value: &str,
 ) -> Result<(), AutterError> {
-    let status = Command::new(git_cmd)
-        .args(["config", "--global", "--replace-all", key, value])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = crate::process_timeout::status_bounded(
+        Command::new(git_cmd)
+            .args(["config", "--global", "--replace-all", key, value])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
     if status.success() {
         Ok(())
     } else {
@@ -435,11 +441,12 @@ fn replace_global_git_config_value(
 }
 
 fn unset_global_git_config_key(git_cmd: &str, key: &str) -> Result<(), AutterError> {
-    let status = Command::new(git_cmd)
-        .args(["config", "--global", "--unset-all", key])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = crate::process_timeout::status_bounded(
+        Command::new(git_cmd)
+            .args(["config", "--global", "--unset-all", key])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
     // Exit code 5 means the key isn't set, which is fine.
     if status.success() || status.code() == Some(5) {
         Ok(())
@@ -608,6 +615,10 @@ fn run_with_options(options: InstallOptions) -> Result<InstallOutcome, AutterErr
     }
 
     let params = prepare_install(&options)?;
+    // The installers pass the API address (and an enterprise key) they were
+    // started with as API_BASE / API_KEY; `install-hooks` saves them. Only
+    // this path does: see `install_quietly`.
+    persist_install_config(&params.binary_path, options.dry_run)?;
 
     // Run async operations with smol and convert result
     let statuses = smol::block_on(async_run_install(&params, &options))?;
@@ -618,7 +629,9 @@ fn run_with_options(options: InstallOptions) -> Result<InstallOutcome, AutterErr
 }
 
 /// What every install run does before it touches an agent: git's notes refs,
-/// the telemetry handle, and the binary path the hooks will call.
+/// the telemetry handle, and the binary path the hooks will call. Nothing
+/// here reads API_BASE or API_KEY: saving those is `run_with_options`' own
+/// step, for the installers.
 fn prepare_install(options: &InstallOptions) -> Result<HookInstallerParams, AutterError> {
     // Always align Git notes refs with Autter's authorship namespace — even when
     // --system wasn't passed — so attribution works without notes warnings.
@@ -633,7 +646,6 @@ fn prepare_install(options: &InstallOptions) -> Result<HookInstallerParams, Autt
     // Hook configs need a binary path that outlives this process; prefer the
     // stable installed binary when running from a cargo build directory.
     let binary_path = resolve_hook_binary_path()?;
-    persist_install_config(&binary_path, options.dry_run)?;
     Ok(HookInstallerParams { binary_path })
 }
 
@@ -717,6 +729,13 @@ pub(crate) struct QuietOutcome {
 /// `git_capture` also writes git's global trace2 settings; the background
 /// service is the caller's to start. Agent extras that drive an editor's own
 /// CLI (extensions) are left out inside a test harness.
+///
+/// Unlike `autter install-hooks`, this never saves API_BASE or API_KEY from
+/// the environment into the configuration file. A coding agent runs it in
+/// whatever shell a project gave it, where a `.env` or direnv file can set
+/// those variables; the saved file outranks AUTTER_API_BASE_URL, so saving
+/// them would point this CLI and the background service at that address
+/// from then on.
 pub(crate) fn install_quietly(
     only: Option<&HashSet<String>>,
     git_capture: bool,
@@ -982,18 +1001,19 @@ fn apply_trace2_removal(git_cmd: &str, removal: &Trace2Removal) -> Result<(), Au
 
 /// Whether the global git config has any key in a section.
 fn global_git_config_has_section(git_cmd: &str, section: &str) -> bool {
-    Command::new(git_cmd)
-        .args([
-            "config",
-            "--global",
-            "--get-regexp",
-            &format!("^{}\\.", section),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    crate::process_timeout::status_bounded(
+        Command::new(git_cmd)
+            .args([
+                "config",
+                "--global",
+                "--get-regexp",
+                &format!("^{}\\.", section),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 /// Full uninstall: agent hooks and editor extensions, global trace2, and stop
