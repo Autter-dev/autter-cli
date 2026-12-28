@@ -52,10 +52,11 @@ jobs:
             target: aarch64-apple-darwin
             tool: cargo
           - asset: autter-macos-x64
-            # Cross-compile x86_64 on an Apple Silicon runner: the macOS SDK is
-            # universal, and the scarce/deprecated macos-13 Intel runners can
-            # leave this job queued for hours before it is cancelled.
-            os: macos-15
+            # An Intel runner. GitHub cancels a job no runner picks up within
+            # 15 minutes, and its Apple Silicon runners can be that short; the
+            # Intel ones are a separate pool. macos-15 also builds this target
+            # (the macOS SDK is universal), if this label is ever retired.
+            os: macos-15-intel
             target: x86_64-apple-darwin
             tool: cargo
           - asset: autter-linux-x64
