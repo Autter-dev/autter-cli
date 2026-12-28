@@ -35,7 +35,7 @@ env:
 jobs:
   latest:
     name: Latest release tag
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.latest.outputs.tag }}
@@ -64,25 +64,25 @@ jobs:
       matrix:
         include:
           - name: curl | bash (macOS)
-            os: blacksmith-6vcpu-macos-15
+            os: macos-15
             method: script
           - name: curl | bash (Ubuntu)
-            os: blacksmith-4vcpu-ubuntu-2204
+            os: ubuntu-22.04
             method: script
           - name: irm | iex (Windows PowerShell 5.1)
-            os: blacksmith-4vcpu-windows-2025
+            os: windows-2025
             method: powershell
           - name: one-line command from cmd.exe (Windows)
-            os: blacksmith-4vcpu-windows-2025
+            os: windows-2025
             method: cmd
           - name: npm (macOS)
-            os: blacksmith-6vcpu-macos-15
+            os: macos-15
             method: npm
           - name: npm (Ubuntu)
-            os: blacksmith-4vcpu-ubuntu-2204
+            os: ubuntu-22.04
             method: npm
           - name: npm (Windows)
-            os: blacksmith-4vcpu-windows-2025
+            os: windows-2025
             method: npm
     env:
       EXPECTED_TAG: ${{ needs.latest.outputs.tag }}

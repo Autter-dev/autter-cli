@@ -48,35 +48,36 @@ jobs:
       matrix:
         include:
           - asset: autter-macos-arm64
-            os: blacksmith-6vcpu-macos-15
+            os: macos-15
             target: aarch64-apple-darwin
             tool: cargo
           - asset: autter-macos-x64
-            # Cross-compile x86_64 on an Apple Silicon runner: the macOS SDK is
-            # universal, and the scarce/deprecated macos-13 Intel runners can
-            # leave this job queued for hours before it is cancelled.
-            os: blacksmith-6vcpu-macos-15
+            # An Intel runner. GitHub cancels a job no runner picks up within
+            # 15 minutes, and its Apple Silicon runners can be that short; the
+            # Intel ones are a separate pool. macos-15 also builds this target
+            # (the macOS SDK is universal), if this label is ever retired.
+            os: macos-15-intel
             target: x86_64-apple-darwin
             tool: cargo
           - asset: autter-linux-x64
             # 22.04 keeps the glibc requirement low (2.35) for broader portability
-            os: blacksmith-4vcpu-ubuntu-2204
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             tool: cargo
           - asset: autter-linux-arm64
-            os: blacksmith-4vcpu-ubuntu-2204
+            os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
             tool: cross
           - asset: autter-windows-x64.exe
             # No OpenSSL needed on Windows: TLS goes through native-tls/SChannel,
             # and the only C build is the bundled SQLite (handled by cc + MSVC).
-            os: blacksmith-4vcpu-windows-2025
+            os: windows-2025
             target: x86_64-pc-windows-msvc
             tool: cargo
           - asset: autter-windows-arm64.exe
-            # Cross-compile ARM64 on an x64 runner. Stay on GitHub-hosted
-            # windows-2022: Blacksmith's windows-2025 image exports x64 LIB/
-            # INCLUDE by default, so link.exe pulls um\x64\*.lib and fails with
+            # Cross-compile ARM64 on an x64 runner. Stay on windows-2022: a
+            # runner that exports x64 LIB/INCLUDE by default (Blacksmith's
+            # windows-2025 image did) makes link.exe pull um\x64\*.lib and fails with
             # LNK4272 / LNK1120 unless the amd64_arm64 MSVC env is set first.
             # windows-2022 is the last known-good host for this target (v1.7.2).
             os: windows-2022
@@ -105,8 +106,8 @@ jobs:
 
       # Point LIB/INCLUDE/PATH at the ARM64 Windows SDK + MSVC libs when
       # cross-compiling aarch64-pc-windows-msvc from an x64 host. Without this,
-      # runners that pre-export an x64 MSVC environment (notably Blacksmith
-      # windows-2025) link the wrong machine-type libraries.
+      # runners that pre-export an x64 MSVC environment (as Blacksmith's
+      # windows-2025 did) link the wrong machine-type libraries.
       - name: Configure MSVC for target arch
         if: ${{ matrix.msvc_arch }}
         uses: ilammy/msvc-dev-cmd@v1
@@ -144,7 +145,7 @@ jobs:
   release:
     name: Publish release
     needs: build
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     # Publish only when the workflow is running against a version tag. A manual
     # branch dispatch therefore remains build-only, while tag-release.yml can
     # explicitly dispatch this workflow for its GITHUB_TOKEN-created tag.
@@ -216,8 +217,8 @@ jobs:
   publish-npm:
     name: Publish npm package
     needs: release
-    # npm trusted publishing (OIDC) accepts GitHub-hosted runners only, so this
-    # job does not use the Blacksmith runners the build jobs use.
+    # npm trusted publishing (OIDC) accepts GitHub-hosted runners only, so
+    # keep this job on one.
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
