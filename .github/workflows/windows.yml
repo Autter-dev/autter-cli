@@ -29,7 +29,7 @@ concurrency:
 jobs:
   unit-tests:
     name: unit tests (Windows)
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 45
     env:
       AUTTER_NO_INSTALL_PING: "1"
@@ -58,7 +58,7 @@ jobs:
 
   e2e:
     name: end-to-end (Windows PowerShell 5.1)
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 40
     env:
       AUTTER_NO_INSTALL_PING: "1"

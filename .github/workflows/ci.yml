@@ -26,7 +26,7 @@ concurrency:
 jobs:
   check:
     name: cargo check
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -54,7 +54,7 @@ jobs:
   # install/uninstall/--help safety checks.
   test:
     name: tests (lib + core integration)
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
       AUTTER_TEST_GIT_MODE: daemon
@@ -88,7 +88,7 @@ jobs:
   # failed release. Compile the release binary for Windows on every PR.
   windows-check:
     name: cargo check (Windows)
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -110,7 +110,7 @@ jobs:
   # from a checkout against a stand-in for GitHub.
   npm-bootstrapper:
     name: npm bootstrapper tests
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: ubuntu-22.04
     env:
       AUTTER_NO_INSTALL_PING: "1"
     steps:
@@ -127,7 +127,7 @@ jobs:
 
   windows-installer:
     name: install.ps1 (Windows PowerShell 5.1 + pwsh)
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     env:
       # Don't count CI runs as installs.
       AUTTER_NO_INSTALL_PING: "1"
