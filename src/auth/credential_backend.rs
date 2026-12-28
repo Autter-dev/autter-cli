@@ -140,12 +140,19 @@ impl FileBackend {
         let username = std::env::var("USERNAME")
             .map_err(|_| "Could not determine current user".to_string())?;
 
+        // `/inheritance:r` drops only the entries the file inherited. In a
+        // directory that passes none on, Windows puts entries for SYSTEM
+        // (S-1-5-18) and Administrators (S-1-5-32-544) on the file itself, so
+        // those are removed by name. The SIDs are the same in every language.
         let output = Command::new("icacls")
             .args([
                 path_str,
                 "/inheritance:r",
                 "/grant:r",
                 &format!("{}:F", username),
+                "/remove:g",
+                "*S-1-5-18",
+                "*S-1-5-32-544",
             ])
             .output()
             .map_err(|e| format!("Failed to run icacls: {}", e))?;
