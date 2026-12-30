@@ -3,14 +3,14 @@
 //! copies the code, Esc steps away. Hand-drawn on crossterm like `confirm`,
 //! because it redraws a countdown while it waits.
 
-use std::io::Write;
+use std::io::{self, BufWriter, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    execute,
+    execute, queue,
     terminal::{self, ClearType},
 };
 
@@ -51,11 +51,12 @@ pub fn wait<T>(
         return wait_without_keys(&lines, screen.expires_in, results);
     };
 
-    let mut err = std::io::stderr();
+    let mut err = BufWriter::new(io::stderr());
     let _ = execute!(err, cursor::Hide);
     for line in &lines {
         let _ = write!(err, "{line}\r\n");
     }
+    let _ = err.flush();
     let width = terminal::size().map(|(cols, _)| cols).unwrap_or(caps.width);
     let rows: u16 = lines.iter().map(|line| screen_rows(line, width)).sum();
 
@@ -63,6 +64,7 @@ pub fn wait<T>(
     let frames = &glyphs.spinner[..glyphs.spinner.len() - 1];
     let deadline = Instant::now() + screen.expires_in;
     let mut status = String::new();
+    let mut previous_live = String::new();
     let mut tick = 0usize;
 
     let end = loop {
@@ -81,13 +83,7 @@ pub fn wait<T>(
 
         let frame = frames[(tick / 2) % frames.len()];
         let live = waiting_line(&caps, frame, remaining, &status);
-        let _ = execute!(
-            err,
-            cursor::MoveToColumn(0),
-            terminal::Clear(ClearType::CurrentLine)
-        );
-        let _ = write!(err, "{live}");
-        let _ = err.flush();
+        let _ = redraw_waiting_line(&mut err, &mut previous_live, live);
         tick += 1;
 
         if !event::poll(Duration::from_millis(100)).unwrap_or(false) {
@@ -131,8 +127,27 @@ pub fn wait<T>(
     end
 }
 
+/// Replace the live text without blanking the row between frames.
+fn redraw_waiting_line(
+    err: &mut impl Write,
+    previous: &mut String,
+    live: String,
+) -> io::Result<()> {
+    if *previous == live {
+        return Ok(());
+    }
+    queue!(err, cursor::MoveToColumn(0))?;
+    write!(err, "{live}")?;
+    if visible_width(&live) < visible_width(previous) {
+        queue!(err, terminal::Clear(ClearType::UntilNewLine))?;
+    }
+    err.flush()?;
+    *previous = live;
+    Ok(())
+}
+
 /// Remove the live line and the static block above it.
-fn clear(err: &mut std::io::Stderr, rows: u16) {
+fn clear(err: &mut impl Write, rows: u16) {
     let _ = execute!(
         err,
         cursor::MoveToColumn(0),
@@ -284,6 +299,34 @@ mod tests {
             line,
             "⠋  Waiting for approval…  expires in 14:32 · copy requested"
         );
+    }
+
+    #[test]
+    fn unchanged_waiting_line_emits_nothing() {
+        let mut output = Vec::new();
+        let mut previous = "Waiting for approval…".to_owned();
+        let live = previous.clone();
+        redraw_waiting_line(&mut output, &mut previous, live).unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_line_overwrites_before_clearing_a_stale_tail() {
+        let caps = caps(ColorLevel::None);
+        let remaining = Duration::from_secs(872);
+        let mut output = Vec::new();
+        let mut previous = String::new();
+        let start = cursor::MoveToColumn(0);
+        let clear_tail = terminal::Clear(ClearType::UntilNewLine);
+        let long = waiting_line(&caps, "⠋", remaining, "browser reopened");
+        redraw_waiting_line(&mut output, &mut previous, long.clone()).unwrap();
+        assert_eq!(output, format!("{start}{long}").as_bytes());
+
+        output.clear();
+        let short = waiting_line(&caps, "⠙", remaining, "copy requested");
+        redraw_waiting_line(&mut output, &mut previous, short.clone()).unwrap();
+        assert_eq!(output, format!("{start}{short}{clear_tail}").as_bytes());
     }
 
     #[test]
